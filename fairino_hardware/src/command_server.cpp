@@ -440,8 +440,12 @@ robot_command_thread::robot_command_thread(const std::string node_name):rclcpp::
  */
 robot_command_thread::~robot_command_thread()
 {
-    //_ptr_robot->CloseRPC();
-    _ptr_robot->~FRRobot();
+    // Stop the SDK's background threads and close its sockets before the SDK object goes away.
+    // _ptr_robot is a unique_ptr, so the object is destroyed once, when this destructor returns. The
+    // vendor code called ~FRRobot() by hand here as well, which destroyed it twice: SDK 2.4.2 keeps
+    // its network clients in shared_ptr members, and the second release aborted the process at
+    // every shutdown ("pure virtual method called").
+    _ptr_robot->CloseRPC();
 }
 
 

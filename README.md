@@ -2,7 +2,9 @@
 
 This is the ROS 2 API project for the Fairino robot. It provides a series of functions based on the Fair SDK API that have been simplified, allowing users to call them through service messages.
 
-This fork is built against robot controller software V3.8.4 (`fairino_hardware` V3.0.0, bundled SDK `libfairino` 2.2.4).
+This fork is built against robot controller software V4.0.2 (`fairino_hardware` V3.0.0, bundled SDK `libfairino` 2.4.2).
+It has not been tried with a V3.8.x controller. The earlier V3.8.4 driver does not work with a V4.0.2 controller:
+`SetLoadCoord` fails with `-4` and `/nonrt_state_data` carries garbage.
 
 ## Why this fork
 
@@ -60,6 +62,22 @@ from the `ROBOT_IP` environment variable, falling back to `192.168.57.2`
 ([controller_ip.h](fairino_hardware/include/fairino_hardware/controller_ip.h)). The hardware interface prefers its
 `controller_ip` hardware parameter when the URDF sets one.
 
+**Robot state feedback** — `nonrt_state_data` (`fairino_msgs/msg/RobotNonrtState`) is published by the command
+server node from the SDK's state package, as in the vendor's V4.0.2 driver, with these differences:
+
+- It has its own callback group, so it keeps publishing while the command service is inside a blocking
+  `MoveJ`/`MoveL`. In the vendor's driver it shares the command service's group and stops for that time.
+- It is published at 10 Hz, the rate of the V3.8.4 driver, not 100 Hz.
+- Nothing is published while the SDK has no connection or the state cannot be read; the driver logs a warning
+  every 5 s. The vendor's driver publishes a message of zeros with `reconnect_flag = 1`.
+- The vendor's 10 Hz `ping` of a hard-coded `192.168.58.2` is removed.
+- The vendor's `CNDE_recv_thread` node is not started. It only fills shared memory for the vendor's
+  `srv_test_client` example, which therefore does not work with this fork.
+- No SDK log file is opened at start (the vendor's path is `/home/fairino/...`). Send `LoggerInit(...)` through
+  the command service to get one.
+
+Every consumer of `fairino_msgs` must be rebuilt together with the driver: `RobotNonrtState` has new fields.
+
 **Log language** — driver log messages are English. Switch to Chinese by enabling `CHN_VERSION` instead of
 `ENG_VERSION` in [version_control.h](fairino_hardware/include/fairino_hardware/version_control.h) and rebuilding.
 
@@ -77,7 +95,7 @@ ros2 service call /fairino_remote_command_service fairino_msgs/srv/RemoteCmdInte
   "cmd_str: MoveL(CART1,30,1,1,-1)"                   # same target, blocking: returns when arm AND gripper are done
 ```
 
-Measured on an FR5 (controller V3.8.4.6):
+Measured on an FR5 (controller V3.8.4.6, before the move to V4.0.2):
 
 - The gripper runs in parallel only with the segment it is sent right after. A motion queued **after**
   `MoveGripper` waits until the gripper has finished, with `block` 0 or 1.
@@ -104,12 +122,14 @@ source install/setup.bash
 ROBOT_IP=192.168.57.2 ros2 run fairino_hardware ros2_cmd_server
 ```
 
-`main` is derived from the `tags/V3.0.0_RobotV3.8.4` tag of the [FAIR-INNOVATION repository](https://github.com/FAIR-INNOVATION/frcobot_ros2.git) as shown below:
+`main` started from the `tags/V3.0.0_RobotV3.8.4` tag of the [FAIR-INNOVATION repository](https://github.com/FAIR-INNOVATION/frcobot_ros2.git).
+`fairino_hardware` now holds the vendor's `fairino_hardware_v4_0_2` directory from the tag below, under the
+package name `fairino_hardware`, with this fork's changes on top:
 
 ```bash
 git clone https://github.com/FAIR-INNOVATION/frcobot_ros2.git
 cd frcobot_ros2
-git checkout tags/V3.0.0_RobotV3.8.4
+git checkout tags/V3.0.0_RobotV4.0.2_ubuntu24.04
 ```
 
 > **Note:** You do not need to clone `FAIR-INNOVATION/frcobot_ros2.git` — this is shown here for reference only.

@@ -1,4 +1,5 @@
 #include "fairino_hardware/command_server.hpp"
+#include <cmath>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include "fairino_hardware/version_control.h"
@@ -9,6 +10,23 @@ std::atomic<int> mainerrcode;
 std::atomic<int> suberrcode;
 
 #define LOGGER_NAME "fairino_ros2_command_server"
+
+// MoveGripper with block==0 (see robot_command_thread::MoveGripper): after the command is sent,
+// GetGripperMotionDone keeps reporting the previous motion as done until the controller has seen
+// this one start (~15 ms observed). Longest that stale "done" is waited out before the gripper is
+// taken to be at the target already [ms], and the period of the motion-done poll [ms].
+static constexpr int GRIPPER_MOTION_START_TIMEOUT_MS = 300;
+static constexpr int GRIPPER_MOTION_POLL_MS = 50;
+// Period of the gripper feedback topic (GRIPPER_STATE_TOPIC_NAME): 10 Hz. The SDK refreshes its
+// realtime state package at ~100 Hz; the gripper opening changes only during a grasp or a release,
+// so 10 Hz leaves each consumer a reading at most 100 ms old without loading the executor.
+static constexpr int GRIPPER_STATE_PERIOD_MS = 100;
+// Period of the robot state topic ("nonrt_state_data"): 10 Hz, the rate the controller's own state
+// stream (port 8081) gave before the driver read the state from the SDK. Its consumers are sized for
+// that rate (state timeouts, rosbridge to the tablet); the SDK package itself is refreshed faster.
+static constexpr int NONRT_STATE_PERIOD_MS = 100;
+// Longest silence between two "state cannot be read" warnings [ms].
+static constexpr int NONRT_STATE_WARN_PERIOD_MS = 5000;
 
 #ifdef CHN_VERSION
 char* msgout[] = {
@@ -76,7 +94,6 @@ char* msgout[] = {
     "Parameter fomart:index,x,y,z,r,p,y,please input correct format",
     "Invalid command GET parameter",
     "Illegal command GET parameter,format:[JNT|CART],[index]",
-    "Joint/Cartesean position container index out of range",
     "Forward kinematic error occur,please check input point",
     "Inverse kinematic error occur,please check input point",
     "Invalid container index,can't find the point",
@@ -203,11 +220,24 @@ robot_command_thread::robot_command_thread(const std::string node_name):rclcpp::
             std::placeholders::_1,\
             std::placeholders::_2)
         );
+    // Separate stop service on its own callback group: the command service above runs one call at
+    // a time, so a StopMotion() sent through it waits behind a blocking MoveJ/MoveL. This one runs
+    // concurrently and stops the arm mid-move. The command service's StopMotion() is unchanged.
+    _stop_motion_callback_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    _stop_motion_server = this->create_service<std_srvs::srv::Trigger>(
+        STOP_MOTION_SERVER_NAME,
+        std::bind(&robot_command_thread::_stopMotion_callback,\
+            this,\
+            std::placeholders::_1,\
+            std::placeholders::_2),
+        rclcpp::ServicesQoS(),
+        _stop_motion_callback_group
+        );
     /*********************************************************************************************/
 
     /********************************尝试使用SDK库连接机械臂******************************************/
-    _controller_ip = CONTROLLER_IP;//控制器默认ip地址
-    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"Robot ip:%s",CONTROLLER_IP);
+    _controller_ip = robot_ip_from_env();//控制器ip地址,取自环境变量ROBOT_IP
+    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"Robot ip:%s",_controller_ip.c_str());
 
     //打印输出版本信息及其他前置信息
     RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(hello)]);
@@ -223,8 +253,10 @@ robot_command_thread::robot_command_thread(const std::string node_name):rclcpp::
     _ptr_robot = std::make_unique<FRRobot>();
     // _ptr_robot->SetReConnectParam(true,86400000,500);
     _ptr_robot->SetReConnectParam(true,86400000,500);
-    _ptr_robot->LoggerInit(0,"/home/fairino/ros2_ws/fairino_SDK_log/cppsdk.log",5);
-    _ptr_robot->SetLoggerLevel(3);
+    // No SDK log file by default: the vendor's path exists only on their own PC. A caller that wants
+    // one sends LoggerInit(...) / SetLoggerLevel(...) through the command service.
+    //_ptr_robot->LoggerInit(0,"/home/fairino/ros2_ws/fairino_SDK_log/cppsdk.log",5);
+    //_ptr_robot->SetLoggerLevel(3);
 
     std::vector<RobotState> states = {
         // RobotState::FrameHead,
@@ -363,6 +395,9 @@ robot_command_thread::robot_command_thread(const std::string node_name):rclcpp::
         RobotState::ProgramRunState
     };
     int rnt = _ptr_robot->SetRobotRealtimeStateConfig(states, 8);
+    if(rnt != 0){
+        RCLCPP_WARN(rclcpp::get_logger(LOGGER_NAME),"SetRobotRealtimeStateConfig returned %d",rnt);
+    }
     while(connect_count <_connect_retry_SDK){
         error_t returncode = _ptr_robot->RPC(_controller_ip.c_str());
         if(returncode !=0){
@@ -377,11 +412,26 @@ robot_command_thread::robot_command_thread(const std::string node_name):rclcpp::
     }
 
     // _locktimer = this->create_wall_timer(100ms,std::bind(&robot_command_thread::_getRobotRTState,this));
+    // Gripper feedback, on its own callback group: the default group is shared with the command
+    // service, so a timer in it does not run while a blocking move is being executed.
+    _gripper_state_callback_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    _gripper_state_publisher = this->create_publisher<gripper_state_msg>(GRIPPER_STATE_TOPIC_NAME, rclcpp::SensorDataQoS());
+    _gripper_state_timer = this->create_wall_timer(
+        std::chrono::milliseconds(GRIPPER_STATE_PERIOD_MS),
+        std::bind(&robot_command_thread::_publishGripperState,this),
+        _gripper_state_callback_group);
     RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(connect_success)]);
     /*********************************************************************************************/
+    // Robot state feedback, on its own callback group like the gripper feedback: in the default group
+    // it would stop for as long as the command service is inside a blocking move, which is when its
+    // consumers need it most (e-stop, safety pause, joint feedback). The callback only reads the SDK's
+    // state package, it sends nothing to the controller.
+    _state_callback_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     _state_publisher = this->create_publisher<robot_feedback_msg>("nonrt_state_data",1);
-    _locktimer1 = this->create_wall_timer(10ms,std::bind(&robot_command_thread::_state_recv_callback,this));//创建一个定时器任务用于获取非实时状态数据,触发间隔为100ms
-    _locktimer2 = this->create_wall_timer(100ms,std::bind(&robot_command_thread::_ping_recv_callback, this));
+    _locktimer1 = this->create_wall_timer(
+        std::chrono::milliseconds(NONRT_STATE_PERIOD_MS),
+        std::bind(&robot_command_thread::_state_recv_callback,this),
+        _state_callback_group);
 }
 
 
@@ -484,6 +534,39 @@ void robot_command_thread::_splitString2Vec(std::string str,std::vector<std::str
  * @param [in] data-list数据，用于存储字符串列表
  * @param [out] pose-输出的DescPose对象
  */
+namespace {
+// Strict numeric parsing: the whole field must be a number. std::stod/std::stoi alone accept
+// "20..5" or "1abc" (prefix parse), and an empty field would otherwise be read as 0.
+// Surrounding whitespace ("1 ", " 1") is tolerated, as a CSV writer may put spaces after commas.
+std::string trimField(const std::string& field){
+    const auto first = field.find_first_not_of(" \t");
+    if(first == std::string::npos) return "";
+    const auto last = field.find_last_not_of(" \t");
+    return field.substr(first,last-first+1);
+}
+bool parseDoubleStrict(const std::string& field,double& out){
+    try{
+        const std::string trimmed = trimField(field);
+        std::size_t consumed = 0;
+        out = std::stod(trimmed,&consumed);
+        // "nan"/"inf" parse, but must never reach the SDK as a pose or joint value.
+        return consumed == trimmed.size() && std::isfinite(out);
+    }catch(const std::exception&){
+        return false;
+    }
+}
+bool parseIntStrict(const std::string& field,int& out){
+    try{
+        const std::string trimmed = trimField(field);
+        std::size_t consumed = 0;
+        out = std::stoi(trimmed,&consumed);
+        return consumed == trimmed.size();
+    }catch(const std::exception&){
+        return false;
+    }
+}
+}  // namespace
+
 void robot_command_thread::_fillDescPose(std::list<std::string>& data,DescPose& pose){
     pose.tran.x = std::stod(data.front().c_str());data.pop_front();
     pose.tran.y = std::stod(data.front().c_str());data.pop_front();
@@ -517,11 +600,55 @@ void robot_command_thread::_fillJointPose(std::list<std::string>& data,JointPos&
     }
 }
 
+/**
+ * @brief Inverse kinematics for CART point `index` (1-based). Solves nearest the joint
+ *        reference stored with the point by a 13-field CARTPoint when there is one, else
+ *        nearest the robot's current joints (config -1). A multi-pose motion is queued
+ *        before the arm reaches the earlier targets, so "current joints" is the wrong
+ *        reference for every pose but the first; the caller supplies the right one.
+ */
+int robot_command_thread::_solveCartPointIK(int index,const DescPose& cartpos,JointPos& jntpos){
+    DescPose pose = cartpos;  // the SDK takes non-const pointers but does not modify the pose
+    if(index >= 1 && index <= (int)_cmd_cart_pos_list.size()){
+        const CartPoint& point = _cmd_cart_pos_list.at(index-1);
+        if(point.ref_jnt){
+            JointPos ref = *point.ref_jnt;
+            return _ptr_robot->GetInverseKinRef(0,&pose,&ref,&jntpos);
+        }
+    }
+    return _ptr_robot->GetInverseKin(0,&pose,-1,&jntpos);
+}
+
 void robot_command_thread::_getRobotRTState(){
     static ROBOT_STATE_PKG tmp;
     _ptr_robot->GetRobotRealTimeState(&tmp);
     mainerrcode = tmp.main_code;
     suberrcode = tmp.sub_code;
+}
+
+/**
+ * @brief Publish the gripper's feedback (GRIPPER_STATE_TOPIC_NAME) in the controller's raw units.
+ *
+ * Read from the SDK realtime state package, which the SDK keeps current on its own thread: no
+ * command is sent to the controller, so this neither waits behind a blocking move nor delays one.
+ * Nothing is published while the package cannot be read (connection lost): a consumer sees the
+ * topic go quiet instead of a stale position.
+ */
+void robot_command_thread::_publishGripperState(){
+    // Its own copy: _getRobotRTState runs on another callback group and may run at the same time.
+    ROBOT_STATE_PKG state;
+    if(_ptr_robot->GetRobotRealTimeState(&state) != 0){
+        return;
+    }
+    gripper_state_msg msg;
+    msg.stamp = this->now();
+    msg.position_pct = state.gripper_position;
+    msg.speed_pct = state.gripper_speed;
+    msg.current_pct = state.gripper_current;
+    msg.fault = state.gripper_fault;
+    msg.active = state.gripper_active;
+    msg.motion_done = state.gripper_motiondone;
+    _gripper_state_publisher->publish(msg);
 }
 
 
@@ -594,32 +721,53 @@ std::string robot_command_thread::defCartPosition(std::string pos){
         for(;iter_data != end;iter_data++){
             count++;
         }
-        if(count != 7){
+        // 7 fields: idx,x,y,z,rx,ry,rz. 13 fields: the same followed by j1..j6, a joint
+        // solution for this pose that MoveJ/MoveL then use as the inverse-kinematics
+        // reference instead of the robot's current joints (see GetInverseKinRef).
+        if(count != 7 && count != 13){
             RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(invalid_cartposnum)]);
             return "-1";
         }
         iter_data = std::regex_token_iterator(pos.begin(),pos.end(),search_para,-1);
-        int idx = atol(iter_data->str().c_str());//指令序号
+        // Strict: every field must be a whole number/decimal. An empty or partially numeric
+        // field (",,", "20..5") must not silently become 0 or 20, neither in the pose nor in
+        // a reference joint that would steer MoveJ/MoveL to another IK branch. Nothing is
+        // stored on a bad field; the reply is the usual "-1".
+        int idx = 0;//指令序号
+        if(!parseIntStrict(iter_data->str(),idx)){
+            RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),"CARTPoint: malformed index '%s'",iter_data->str().c_str());
+            return "-1";
+        }
         iter_data++;
         if(idx > _cmd_cart_pos_list.size()+1 || idx <= 0){//如果大于当前容器最大值+1,那么要报错,因为序列容器中间无法留空
             RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(out_container_range)]);
             return "-1";
-        }else if(idx <= _cmd_cart_pos_list.size()){//如果是小于等于当前的容量,那么就是点位信息覆盖
-            _cmd_cart_pos_list.at(idx-1).tran.x = atof(iter_data->str().c_str());iter_data++;
-            _cmd_cart_pos_list.at(idx-1).tran.y = atof(iter_data->str().c_str());iter_data++;
-            _cmd_cart_pos_list.at(idx-1).tran.z = atof(iter_data->str().c_str());iter_data++;
-            _cmd_cart_pos_list.at(idx-1).rpy.rx = atof(iter_data->str().c_str());iter_data++;
-            _cmd_cart_pos_list.at(idx-1).rpy.ry = atof(iter_data->str().c_str());iter_data++;
-            _cmd_cart_pos_list.at(idx-1).rpy.rz = atof(iter_data->str().c_str());
-
-        }else if(idx == _cmd_cart_pos_list.size()+1){//添加元素
-            DescPose add_pos;
-                add_pos.tran.x = atof(iter_data->str().c_str());iter_data++;
-                add_pos.tran.y = atof(iter_data->str().c_str());iter_data++;
-                add_pos.tran.z = atof(iter_data->str().c_str());iter_data++;
-                add_pos.rpy.rx = atof(iter_data->str().c_str());iter_data++;
-                add_pos.rpy.ry = atof(iter_data->str().c_str());iter_data++;
-                add_pos.rpy.rz = atof(iter_data->str().c_str());
+        }
+        CartPoint add_pos;
+        double* const pose_fields[6] = {&add_pos.pose.tran.x,&add_pos.pose.tran.y,&add_pos.pose.tran.z,
+                                        &add_pos.pose.rpy.rx,&add_pos.pose.rpy.ry,&add_pos.pose.rpy.rz};
+        static const char* const pose_names[6] = {"x","y","z","rx","ry","rz"};
+        for(int i=0;i<6;i++){
+            const std::string field = iter_data->str();iter_data++;
+            if(!parseDoubleStrict(field,*pose_fields[i])){
+                RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),"CARTPoint %d: malformed %s '%s'",idx,pose_names[i],field.c_str());
+                return "-1";
+            }
+        }
+        if(count == 13){
+            JointPos jnt(0,0,0,0,0,0);
+            for(int i=0;i<6;i++){
+                const std::string field = iter_data->str();iter_data++;
+                if(!parseDoubleStrict(field,jnt.jPos[i])){
+                    RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),"CARTPoint %d: malformed reference joint j%d '%s'",idx,i+1,field.c_str());
+                    return "-1";
+                }
+            }
+            add_pos.ref_jnt = jnt;
+        }
+        if(idx <= _cmd_cart_pos_list.size()){//如果是小于等于当前的容量,那么就是点位信息覆盖
+            _cmd_cart_pos_list.at(idx-1) = add_pos;
+        }else{//添加元素
             _cmd_cart_pos_list.push_back(add_pos);
         }
     }else{
@@ -657,7 +805,7 @@ std::string robot_command_thread::getVariable(std::string para_list){
         }else if(para_match[1] == "CART"){
                 int idx = atol(para_match[2].str().c_str());
                 if(idx <= _cmd_cart_pos_list.size() && idx > 0){
-                    DescPose pos = _cmd_cart_pos_list.at(idx-1);
+                    DescPose pos = _cmd_cart_pos_list.at(idx-1).pose;
                     std::string res = std::to_string(pos.tran.x) + "," +\
                                           std::to_string(pos.tran.y) + "," +\
                                           std::to_string(pos.tran.z) + "," +\
@@ -1150,9 +1298,57 @@ std::string robot_command_thread::MoveGripper(std::string para){
     int pos = std::stoi(list.front());list.pop_front();
     int veli = std::stoi(list.front());list.pop_front();
     int forcei = std::stoi(list.front());list.pop_front();
-    int max_timei = 30000;
-    uint8_t blocki = 1;
-    return std::to_string(_ptr_robot->MoveGripper(index,pos,veli,forcei,max_timei,blocki,0,0,0,0));
+    int max_timei = std::stoi(list.front());list.pop_front();
+    uint8_t blocki = std::stoi(list.front());
+    // RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"MoveGripper parameters: index=%d, pos=%d, vel=%d, force=%d, max_time=%d, block=%d", index, pos, veli, forcei, max_timei, blocki);
+    int ret = _ptr_robot->MoveGripper(index,pos,veli,forcei,max_timei,blocki,0,0,0,0);
+    // SDK's block bit does not actually wait for gripper motion (async), so when
+    // the caller requests blocking (block==0) we poll GetGripperMotionDone ourselves.
+    // The done flag still describes the PREVIOUS motion until the controller has seen this
+    // one start, so a poll that returns on the first "done" returns before the fingers move
+    // (about one blocking command in three on the robot). Wait first for the flag to clear,
+    // then for it to set again. A command for the position the gripper already holds never
+    // clears it: that first wait is bounded by GRIPPER_MOTION_START_TIMEOUT_MS.
+    if (ret == 0 && blocki == 0) {
+        const auto sent = std::chrono::steady_clock::now();
+        const auto deadline = sent + std::chrono::milliseconds(max_timei);
+        const auto start_deadline = sent + std::chrono::milliseconds(GRIPPER_MOTION_START_TIMEOUT_MS);
+        uint16_t fault = 0;
+        uint8_t status = 0;
+        bool started = false;
+        int polls = 0;
+        int first_status = -1;
+        int failed_polls = 0;
+        while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
+            // A failed read leaves fault/status as they were: it says nothing about the
+            // motion, so it neither starts nor ends the wait.
+            if (_ptr_robot->GetGripperMotionDone(&fault, &status) != 0) {
+                ++failed_polls;
+                std::this_thread::sleep_for(std::chrono::milliseconds(GRIPPER_MOTION_POLL_MS));
+                continue;
+            }
+            if (first_status < 0) first_status = status;
+            ++polls;
+            if (fault != 0) break;
+            if (status == 0) {
+                started = true;  // the controller has picked this motion up
+            } else if (started || std::chrono::steady_clock::now() >= start_deadline) {
+                break;           // finished, or never had to move
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(GRIPPER_MOTION_POLL_MS));
+        }
+        const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - sent).count();
+        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),
+                    "MoveGripper: blocking wait %ld ms, %d poll(s) (%d failed), first motion-done status=%d, motion %s, "
+                    "fault=%d",
+                    static_cast<long>(waited_ms), polls, failed_polls, first_status, started ? "seen" : "never seen",
+                    fault);
+        if (fault != 0) {
+            RCLCPP_WARN(rclcpp::get_logger(LOGGER_NAME), "MoveGripper: gripper fault=%d", fault);
+        }
+    }
+    return std::to_string(ret);
 }
     
 /**
@@ -1607,11 +1803,12 @@ std::string robot_command_thread::MoveJ(std::string para){
             return "-1";
         }
         tmp_jnt_pos = _cmd_jnt_pos_list.at(index-1);
-        if(_ptr_robot->GetForwardKin(&tmp_jnt_pos,&cartpos) != 0){
-            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(fwd_kin_error)]);
-            return "-1";
+        // Return the SDK error code (robot_error.h) rather than -1 so the caller can tell why it failed.
+        if(int kin_err = _ptr_robot->GetForwardKin(&tmp_jnt_pos,&cartpos); kin_err != 0){
+            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"%s (err=%d)",msgout[msg_id(fwd_kin_error)],kin_err);
+            return std::to_string(kin_err);
         }
-        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"返回正向运动学结果:%f,%f,%f,%f,%f,%f",cartpos.tran.x,\
+        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),FR_MSG("返回正向运动学结果:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", "Forward kinematics result: %.2f,%.2f,%.2f,%.2f,%.2f,%.2f"),cartpos.tran.x,\
             cartpos.tran.y,cartpos.tran.z,cartpos.rpy.rx,cartpos.rpy.ry,cartpos.rpy.rz);
     }else if(std::regex_match(head_str,num_match,std::regex("(CART)([0-9]*)"))){
         int index = atol(num_match[2].str().c_str());
@@ -1619,10 +1816,14 @@ std::string robot_command_thread::MoveJ(std::string para){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(out_container_range)]);
             return "-1";
         }
-        cartpos = _cmd_cart_pos_list.at(index-1);
-        // if(_ptr_robot->GetInverseKin(0,&cartpos,-1,&tmp_jnt_pos) != 0){
-        // 从参数迭代器中提前取出tool和user用于逆运动学计算
-        {
+        cartpos = _cmd_cart_pos_list.at(index-1).pose;
+        int kin_err = 0;
+        if(_cmd_cart_pos_list.at(index-1).ref_jnt){
+            // A 13-field CARTPoint: solve nearest the joint reference stored with it.
+            kin_err = _solveCartPointIK(index,cartpos,tmp_jnt_pos);
+        }else{
+            // if(_ptr_robot->GetInverseKin(0,&cartpos,-1,&tmp_jnt_pos) != 0){
+            // 从参数迭代器中提前取出tool和user用于逆运动学计算
             auto tmp_iter = iter_data;
             tmp_iter++; // 跳过head_str
             if(tmp_iter != end){
@@ -1635,13 +1836,15 @@ std::string robot_command_thread::MoveJ(std::string para){
                     }
                 }
             }
+            ExaxisPos exaxis{exaxis_1,exaxis_2,exaxis_3,exaxis_4};
+            kin_err = _ptr_robot->GetInverseKinExaxis(0,cartpos,exaxis,tool,user,tmp_jnt_pos);
         }
-        ExaxisPos exaxis{exaxis_1,exaxis_2,exaxis_3,exaxis_4};
-        if(_ptr_robot->GetInverseKinExaxis(0,cartpos,exaxis,tool,user,tmp_jnt_pos) != 0){
-            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(inv_kin_error)]);
-            return "-1";
+        // Return the SDK error code (robot_error.h) rather than -1 so the caller can tell why it failed.
+        if(kin_err != 0){
+            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"%s (err=%d)",msgout[msg_id(inv_kin_error)],kin_err);
+            return std::to_string(kin_err);
         }
-        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"返回逆向运动学结果:%f,%f,%f,%f,%f,%f",tmp_jnt_pos.jPos[0],\
+        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),FR_MSG("返回逆向运动学结果:%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", "Inverse kinematics result: %.2f,%.2f,%.2f,%.2f,%.2f,%.2f"),tmp_jnt_pos.jPos[0],\
             tmp_jnt_pos.jPos[1],tmp_jnt_pos.jPos[2],tmp_jnt_pos.jPos[3],tmp_jnt_pos.jPos[4],tmp_jnt_pos.jPos[5]);
     }else{
         RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(invalid_container_index)]);
@@ -1666,6 +1869,12 @@ std::string robot_command_thread::MoveJ(std::string para){
         eaxis2 = std::stod(iter_data->str());iter_data++;
         eaxis3 = std::stod(iter_data->str());iter_data++;
         eaxis4 = std::stod(iter_data->str());iter_data++;
+    }
+    // Optional 9th argument: blendT for this call ([-1] blocking, [0~500] ms non-blocking), overriding
+    // the MoveJ_blendT parameter. Lets a caller queue a non-blocking MoveJ (e.g. to run a gripper move
+    // during it) without changing the parameter other callers rely on.
+    if (iter_data != end){
+        blendT = std::stof(iter_data->str());iter_data++;
     }
     eaxis1 = exaxis_1;
     eaxis2 = exaxis_2;
@@ -1721,9 +1930,10 @@ std::string robot_command_thread::MoveL(std::string para){
             return "-1";
         }
         tmp_jnt_pos = _cmd_jnt_pos_list.at(index-1);
-        if(_ptr_robot->GetForwardKin(&tmp_jnt_pos,&cartpos) != 0){
-            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(fwd_kin_error)]);
-            return "-1";
+        // Return the SDK error code (robot_error.h) rather than -1 so the caller can tell why it failed.
+        if(int kin_err = _ptr_robot->GetForwardKin(&tmp_jnt_pos,&cartpos); kin_err != 0){
+            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"%s (err=%d)",msgout[msg_id(fwd_kin_error)],kin_err);
+            return std::to_string(kin_err);
         }
     }else if(std::regex_match(head_str,num_match,std::regex("(CART)([0-9]*)"))){
         int index = atol(num_match[2].str().c_str());
@@ -1731,10 +1941,11 @@ std::string robot_command_thread::MoveL(std::string para){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(out_container_range)]);
             return "-1";
         }
-        cartpos = _cmd_cart_pos_list.at(index-1);
-        if(_ptr_robot->GetInverseKin(0,&cartpos,-1,&tmp_jnt_pos) != 0){
-            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(inv_kin_error)]);
-            return "-1";
+        cartpos = _cmd_cart_pos_list.at(index-1).pose;
+        // Return the SDK error code (robot_error.h) rather than -1 so the caller can tell why it failed.
+        if(int kin_err = _solveCartPointIK(index,cartpos,tmp_jnt_pos); kin_err != 0){
+            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"%s (err=%d)",msgout[msg_id(inv_kin_error)],kin_err);
+            return std::to_string(kin_err);
         }
     }else{
         RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(invalid_container_index)]);
@@ -1752,6 +1963,10 @@ std::string robot_command_thread::MoveL(std::string para){
         iter_data++;
 
         user = std::stoi(iter_data->str());
+        iter_data++;
+    }
+    if(iter_data != end){
+        blendR = std::stof(iter_data->str());
         iter_data++;
     }
     if (iter_data != end){
@@ -1832,10 +2047,10 @@ std::string robot_command_thread::MoveC(std::string para){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(out_container_range)]);
             return "-1";
         }
-        cartpos = _cmd_cart_pos_list.at(index-1);
-        cartpos2 = _cmd_cart_pos_list.at(index2-1);
-        if(_ptr_robot->GetInverseKin(0,&cartpos,-1,&tmp_jnt_pos) != 0 ||
-            _ptr_robot->GetInverseKin(0,&cartpos2,-1,&tmp_jnt_pos2) != 0){
+        cartpos = _cmd_cart_pos_list.at(index-1).pose;
+        cartpos2 = _cmd_cart_pos_list.at(index2-1).pose;
+        if(_solveCartPointIK(index,cartpos,tmp_jnt_pos) != 0 ||
+            _solveCartPointIK(index2,cartpos2,tmp_jnt_pos2) != 0){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(inv_kin_error)]);
             return "-1";
         }
@@ -2080,10 +2295,10 @@ std::string robot_command_thread::NewSplinePoint(std::string para){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(out_container_range)]);
             return "-1";
         }
-        DescPose cartpos = _cmd_cart_pos_list.at(index-1);
+        DescPose cartpos = _cmd_cart_pos_list.at(index-1).pose;
         JointPos jntpos;
 
-        if(_ptr_robot->GetInverseKin(0,&cartpos,-1,&jntpos) != 0){
+        if(_solveCartPointIK(index,cartpos,jntpos) != 0){
             RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),msgout[msg_id(inv_kin_error)]);
             return "-1";
         }
@@ -2132,6 +2347,76 @@ std::string robot_command_thread::StopMotion(std::string para){
     //empty para
     para.clear();
     return std::to_string(_ptr_robot->StopMotion());
+}
+
+/**
+ * @brief Stop service callback (STOP_MOTION_SERVER_NAME). Runs on its own callback group, so it is
+ *        handled while the command service is blocked inside a MoveJ/MoveL.
+ */
+void robot_command_thread::_stopMotion_callback(const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
+                                                std::shared_ptr<std_srvs::srv::Trigger::Response> res){
+    (void)req;
+    std::string error;
+    const int code = _xmlrpcStopMotion(error);
+    res->success = (code == 0);
+    res->message = error.empty() ? "StopMotion returned " + std::to_string(code) : error;
+    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME), "Stop service: %s", res->message.c_str());
+}
+
+/**
+ * @brief Send StopMotion to the controller on a fresh XML-RPC connection (port 20003).
+ *        The SDK object may be busy inside a blocking MoveJ/MoveL on another thread, and the SDK
+ *        is closed source, so it is not called concurrently; the controller itself accepts
+ *        StopMotion on a second connection while a blocking move is in progress.
+ * @param [out] error - empty on a well-formed reply, otherwise what went wrong
+ * @return the controller's return code (0 = success), or -1 on a transport/parse failure
+ */
+int robot_command_thread::_xmlrpcStopMotion(std::string &error){
+    const int port = 20003;
+    const std::string body =
+        "<?xml version=\"1.0\"?><methodCall><methodName>StopMotion</methodName><params></params></methodCall>";
+    const std::string request =
+        "POST /RPC2 HTTP/1.1\r\nHost: " + _controller_ip + ":" + std::to_string(port) +
+        "\r\nContent-Type: text/xml\r\nContent-Length: " + std::to_string(body.size()) +
+        "\r\nConnection: close\r\n\r\n" + body;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        error = "socket() failed";
+        return -1;
+    }
+    timeval timeout{2, 0};   // also bounds connect() on Linux
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = inet_addr(_controller_ip.c_str());
+    if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+        close(fd);
+        error = "connect to " + _controller_ip + ":" + std::to_string(port) + " failed";
+        return -1;
+    }
+    if (send(fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
+        close(fd);
+        error = "send failed";
+        return -1;
+    }
+    std::string reply;
+    char buf[1024];
+    ssize_t n;
+    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) {
+        reply.append(buf, n);
+    }
+    close(fd);
+
+    // The reply carries one integer: <int>N</int> or <i4>N</i4>
+    std::smatch m;
+    if (!std::regex_search(reply, m, std::regex("<(int|i4)>\\s*(-?[0-9]+)\\s*</(int|i4)>"))) {
+        error = "unexpected XML-RPC reply: " + reply.substr(0, 200);
+        return -1;
+    }
+    return std::stoi(m[2].str());
 }
 
 /**
@@ -2564,6 +2849,45 @@ std::string robot_command_thread::GetInverseKin(std::string para){
             std::to_string(jntpose.jPos[5]));
 }
 
+/**
+ * @brief Inverse kinematics against a caller-supplied reference joint position, instead of the
+ *        robot's current one (GetInverseKin with config -1). Used to check a multi-pose motion
+ *        pose by pose: the reference for pose k is the solution found for pose k-1.
+ * @param para "type,x,y,z,rx,ry,rz,j1,j2,j3,j4,j5,j6" (pose in mm/deg, reference joints in deg)
+ * @return "code,j1,...,j6" like GetInverseKin
+ */
+std::string robot_command_thread::GetInverseKinRef(std::string para){
+    std::list<std::string> list;
+    _splitString2List(para,list);
+    if(list.size() != 13){
+        RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),"GetInverseKinRef expects 13 parameters, got %zu",list.size());
+        return "-1";
+    }
+    // Every field is parsed strictly (whole field numeric), so a malformed request is
+    // refused with "-1" instead of being solved for a partly parsed pose or reference.
+    std::vector<std::string> fields(list.begin(),list.end());
+    int type = 0;
+    double values[12] = {0};
+    bool ok = parseIntStrict(fields[0],type);
+    for(int i=0;i<12 && ok;i++){
+        ok = parseDoubleStrict(fields[i+1],values[i]);
+    }
+    if(!ok){
+        RCLCPP_ERROR(rclcpp::get_logger(LOGGER_NAME),"GetInverseKinRef: malformed parameter in '%s'",para.c_str());
+        return "-1";
+    }
+    DescPose cartpose;
+    cartpose.tran.x = values[0]; cartpose.tran.y = values[1]; cartpose.tran.z = values[2];
+    cartpose.rpy.rx = values[3]; cartpose.rpy.ry = values[4]; cartpose.rpy.rz = values[5];
+    JointPos refpose(values[6],values[7],values[8],values[9],values[10],values[11]);
+    JointPos jntpose(0,0,0,0,0,0);  // the SDK leaves it untouched on error; reply with zeros, not garbage
+    int res = _ptr_robot->GetInverseKinRef(type,&cartpose,&refpose,&jntpose);
+    return std::string(std::to_string(res) + "," + std::to_string(jntpose.jPos[0]) + "," +\
+            std::to_string(jntpose.jPos[1]) + "," + std::to_string(jntpose.jPos[2]) + "," +\
+            std::to_string(jntpose.jPos[3]) + "," + std::to_string(jntpose.jPos[4]) + "," +\
+            std::to_string(jntpose.jPos[5]));
+}
+
 
 /**
  * @brief 可移动设备使能
@@ -2763,8 +3087,8 @@ std::string robot_command_thread::LuaUpload(std::string para){
     //string filepath
     std::string luaFormatErrStr;
     int res = _ptr_robot->LuaUpload(para,luaFormatErrStr);
-    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"上传LUA脚本名称为:%s",para.c_str());
-    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"上传LUA脚本调用SDK的结果为:%i",res);
+    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),FR_MSG("上传LUA脚本名称为:%s", "Uploading Lua script: %s"),para.c_str());
+    RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),FR_MSG("上传LUA脚本调用SDK的结果为:%i", "Lua script upload SDK result: %i"),res);
     RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"LUA upload result:%i",res);
     return std::to_string(res) + "," + luaFormatErrStr;
 }
@@ -4992,32 +5316,6 @@ std::string robot_command_thread::GetActualToolFlangePose(std::string para){
             std::to_string(desc_pos.tran.y) + "," + std::to_string(desc_pos.tran.z) + "," + \
             std::to_string(desc_pos.rpy.rx) + "," + std::to_string(desc_pos.rpy.ry) + "," + \
             std::to_string(desc_pos.rpy.rz));
-}
-
-/**
- * @brief  逆运动学求解，参考指定关节位置求解
- * @param  [in] type 0-绝对位姿(基坐标系)，1-增量位姿(基坐标系)，2-增量位姿(工具坐标系)
- * @param  [in] desc_pos 笛卡尔位姿
- * @param  [in] joint_pos_ref 参考关节位置
- * @param  [out] joint_pos 关节位置
- * @retval 0-成功，其他-错误码 
- */
-std::string robot_command_thread::GetInverseKinRef(std::string para){
-    std::list<std::string> list;
-    _splitString2List(para,list);
-
-    int type = std::stoi(list.front());list.pop_front();
-    DescPose desc_pos;
-    _fillDescPose(list,desc_pos);
-    JointPos joint_pos_ref;
-    _fillJointPose(list,joint_pos_ref);
-
-    JointPos jntpose;
-    int res = _ptr_robot->GetInverseKinRef(type,&desc_pos,&joint_pos_ref,&jntpose);
-    return std::string(std::to_string(res) + "," + std::to_string(jntpose.jPos[0]) + "," +\
-            std::to_string(jntpose.jPos[1]) + "," + std::to_string(jntpose.jPos[2]) + "," +\
-            std::to_string(jntpose.jPos[3]) + "," + std::to_string(jntpose.jPos[4]) + "," +\
-            std::to_string(jntpose.jPos[5]));
 }
 
 /**
@@ -12660,11 +12958,23 @@ void robot_command_thread::_state_recv_callback(){
     auto msg = robot_feedback_msg();
     static ROBOT_STATE_PKG ctrl_state;
 
-    int state;
-    int tmpres = _ptr_robot->GetSDKComState(&state);
-    if(state == 0){
+    // Nothing is published while the SDK has no connection or the state package cannot be read: a
+    // consumer then sees the topic go quiet. A message of zeros would read as "arm at zero, e-stop
+    // released, no safety signal".
+    int state = 1;
+    if(_ptr_robot->GetSDKComState(&state) != 0 || state != 0){
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger(LOGGER_NAME),*this->get_clock(),NONRT_STATE_WARN_PERIOD_MS,
+            "No robot state: SDK connection state=%d (0-ok, 1-lost, 2-reconnecting)",state);
+        return;
+    }
+    {
         int res = _ptr_robot->GetRobotRealTimeState(&ctrl_state);
-        if(res == 0){
+        if(res != 0){
+            RCLCPP_WARN_THROTTLE(rclcpp::get_logger(LOGGER_NAME),*this->get_clock(),NONRT_STATE_WARN_PERIOD_MS,
+                "No robot state: GetRobotRealTimeState returned %d",res);
+            return;
+        }
+        {
             msg.j1_cur_pos = ctrl_state.jt_cur_pos[0];
             msg.j2_cur_pos = ctrl_state.jt_cur_pos[1];
             msg.j3_cur_pos = ctrl_state.jt_cur_pos[2];
@@ -12896,36 +13206,7 @@ void robot_command_thread::_state_recv_callback(){
             // RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"j4_cur_pos=%f",msg.j4_cur_pos);
             // RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"j5_cur_pos=%f",msg.j5_cur_pos);
             // RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"j6_cur_pos=%f",msg.j6_cur_pos);
-        }else{
-            RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"state feedback error: error_code=%d",res);
-            msg.reconnect_flag = 1;
         }
-    }else{
-        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"connect error: error_code=%d",state);
-        msg.reconnect_flag = 1;
     }
     _state_publisher->publish(msg);
-}
-
-/**
- * @brief 数据端口topic监听回调函数
-*/
-void robot_command_thread::_ping_recv_callback(){
-    auto msg = robot_feedback_msg();
-    static ROBOT_STATE_PKG ctrl_state;
-    bool current_ping_status = _check_ping("192.168.58.2");
-    int state;
-    int tmpres = _ptr_robot->GetSDKComState(&state);
-    if((!current_ping_status) || (state != 0)){
-        RCLCPP_INFO(rclcpp::get_logger(LOGGER_NAME),"192.168.58.2 is error: error_code=%d",state);
-        msg.reconnect_flag = 1;
-        _state_publisher->publish(msg);
-        
-    }
-}
-
-bool robot_command_thread::_check_ping(const std::string& ip_address) {
-    std::string cmd = "ping -c 1 -W 1 " + ip_address + " > /dev/null 2>&1";
-    int result = system(cmd.c_str());
-    return (result == 0);
 }

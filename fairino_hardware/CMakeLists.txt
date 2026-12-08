@@ -17,6 +17,7 @@ find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(fairino_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 
 
 #set variable
@@ -52,7 +53,7 @@ target_include_directories(ros2_cmd_server PUBLIC
 ${CMAKE_CURRENT_SOURCE_DIR}/include/ 
 ${CMAKE_CURRENT_SOURCE_DIR}/)
 
-target_include_directories(srv_test_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/examples/include)
+target_include_directories(srv_test_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/examples/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(fairino_hardware PUBLIC 
 $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/>
@@ -68,7 +69,7 @@ target_link_libraries(ros2_cmd_server "-Wl,-rpath,$ORIGIN" ${CMAKE_CURRENT_SOURC
 target_link_libraries(fairino_hardware "-Wl,-rpath,$ORIGIN" ${CMAKE_CURRENT_SOURCE_DIR}/libfairino/lib/libfairino.so.2.4.2)
 
 #add dependencies
-ament_target_dependencies(ros2_cmd_server rclcpp fairino_msgs)
+ament_target_dependencies(ros2_cmd_server rclcpp fairino_msgs std_srvs)
 ament_target_dependencies(srv_test_client rclcpp fairino_msgs)
 ament_target_dependencies(fairino_hardware 
   hardware_interface

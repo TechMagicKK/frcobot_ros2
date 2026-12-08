@@ -10,9 +10,12 @@ int main(int argc, char *argv[]){
     //创建用户指令节点
     auto command_server_node = std::make_shared<robot_command_thread>("fr_command_server");
     mulexecutor.add_node(command_server_node);
-    //创建非实时状态反馈获取节点
-    auto CNDE_node = std::make_shared<CNDE_recv_thread>("CNDE_thread");
-    mulexecutor.add_node(CNDE_node);//状态反馈节点加入执行器
+    // The vendor's CNDE_recv_thread node is not started here. It reconfigures the controller's UDP
+    // stream on port 20006 and copies joint and TCP positions into POSIX shared memory for the
+    // vendor's srv_test_client example; nothing else reads that memory. The robot state topic
+    // ("nonrt_state_data") is published by the command server node from the SDK's state package.
+    //auto CNDE_node = std::make_shared<CNDE_recv_thread>("CNDE_thread");
+    //mulexecutor.add_node(CNDE_node);//状态反馈节点加入执行器
 
     mulexecutor.spin();
     rclcpp::shutdown();

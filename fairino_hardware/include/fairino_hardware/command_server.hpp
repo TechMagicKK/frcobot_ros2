@@ -7,6 +7,9 @@
 #include "fairino_msgs/srv/remote_script_content.hpp"
 #include "fairino_msgs/srv/remote_cmd_interface.hpp"
 #include "fairino_msgs/msg/robot_nonrt_state.hpp"
+#include "fairino_msgs/msg/robot_motion_status.hpp"
+#include "fairino_msgs/msg/gripper_state.hpp"
+#include "std_srvs/srv/trigger.hpp"
 #include "mutex"
 #include "sys/socket.h"
 #include "sys/types.h"
@@ -15,18 +18,27 @@
 #include "netinet/tcp.h"
 #include "arpa/inet.h"
 #include "fcntl.h"
+#include <unistd.h>
 #include <regex>
 #include "data_type_def.h"
 #include <queue>
 #include "libfairino/include/robot.h"
 #include <atomic>
+#include <optional>
 #include "semaphore.h"
 
 using remote_cmd_server_srv_msg = fairino_msgs::srv::RemoteCmdInterface;
 using remote_script_srv_msg = fairino_msgs::srv::RemoteScriptContent;
 using robot_feedback_msg = fairino_msgs::msg::RobotNonrtState;
+using robot_motion_status_msg = fairino_msgs::msg::RobotMotionStatus;
+using gripper_state_msg = fairino_msgs::msg::GripperState;
 #define REMOTE_CMD_SERVER_NAME  "fairino_remote_command_service"
 #define REMOTE_SCRIPT_SERVER_NAME  "fairino_script_service"
+// Stop service that runs alongside a blocking command: the command service handles one call at a
+// time, so StopMotion() sent through it waits until a blocking MoveJ/MoveL has finished.
+#define STOP_MOTION_SERVER_NAME  "fairino_stop_motion_service"
+// Gripper feedback in the controller's raw units (fairino_msgs/GripperState), see _publishGripperState.
+#define GRIPPER_STATE_TOPIC_NAME  "gripper_state_raw"
 
 
 class robot_command_thread:public rclcpp::Node{
@@ -736,16 +748,16 @@ private:
     void _state_recv_callback();
     rclcpp::Publisher<robot_feedback_msg>::SharedPtr _state_publisher;//进程内通信，用于发送状态数据字符串
     rclcpp::TimerBase::SharedPtr _locktimer1;
-
-
-    void _ping_recv_callback();
-    rclcpp::TimerBase::SharedPtr _locktimer2;
-    bool _check_ping(const std::string& ip_address);
+    // Robot state feedback has its own callback group, so it keeps publishing while the command
+    // service is inside a blocking MoveJ/MoveL (the default group runs one callback at a time).
+    rclcpp::CallbackGroup::SharedPtr _state_callback_group;
 
 
     std::unique_ptr<FRRobot> _ptr_robot;//机械臂SDK库指针
     ROBOT_STATE_PKG _robot_realtime_state;//从SDK获取的机械臂实时状态结构体
     rclcpp::TimerBase::SharedPtr _locktimer;
+    //以SDK实时状态包(~100Hz)频率发布运动完成信号(motion_done, mc_queue_len)
+    rclcpp::Publisher<robot_motion_status_msg>::SharedPtr _motion_status_publisher;
 
     int lose_connect_times = 0;
     int _connect_retry_SDK = 5;
@@ -761,7 +773,12 @@ private:
     void _fillDescPose(std::list<std::string>& data,DescPose& pose);
     void _fillDescTran(std::list<std::string>& data,DescTran& trans);
     void _fillJointPose(std::list<std::string>& data,JointPos& pos);
+    int _solveCartPointIK(int index,const DescPose& cartpos,JointPos& jntpos);
     void _getRobotRTState();
+    //Stop service callback: sends StopMotion to the controller on its own XML-RPC connection
+    void _stopMotion_callback(const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
+                              std::shared_ptr<std_srvs::srv::Trigger::Response> res);
+    int _xmlrpcStopMotion(std::string &error);
     //TODO 使用可变参数模板函数去填装SDK函数所需参数
     // template<typename T,typename ... Ts>
     // void _recurseVar(T& first_arg,Ts&... args);
@@ -775,9 +792,25 @@ private:
     rclcpp::Service<fairino_msgs::srv::RemoteCmdInterface>::SharedPtr _recv_ros_command_server;
     //用于接受用户发送过来的脚本service
     rclcpp::Service<fairino_msgs::srv::RemoteScriptContent>::SharedPtr _recv_ros_script_server;
+    //Stop service on its own callback group, so it runs while the command service is blocked
+    rclcpp::CallbackGroup::SharedPtr _stop_motion_callback_group;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr _stop_motion_server;
+    // Gripper feedback: its own callback group, so it keeps publishing while the command service
+    // is inside a blocking MoveJ/MoveL (the default group runs one callback at a time).
+    rclcpp::CallbackGroup::SharedPtr _gripper_state_callback_group;
+    rclcpp::TimerBase::SharedPtr _gripper_state_timer;
+    rclcpp::Publisher<gripper_state_msg>::SharedPtr _gripper_state_publisher;
+    void _publishGripperState();
     int _robot_install;//机械臂安装方式
     std::vector<JointPos> _cmd_jnt_pos_list;//存储关节数据点
-    std::vector<DescPose> _cmd_cart_pos_list;//存储笛卡尔数据点
+    // A CART point with an optional IK reference: the joint solution MoveJ/MoveL solve
+    // nearest to instead of the robot's current joints. Set by a 13-field CARTPoint,
+    // absent after a 7-field one. Kept in one element so the two can never go out of step.
+    struct CartPoint{
+        DescPose pose;
+        std::optional<JointPos> ref_jnt;
+    };
+    std::vector<CartPoint> _cmd_cart_pos_list;//存储笛卡尔数据点
     std::string _controller_ip;
     const std::map<std::string,std::string(robot_command_thread::*)(std::string)> _fr_function_list{
     {"JNTPoint",&robot_command_thread::defJntPosition},

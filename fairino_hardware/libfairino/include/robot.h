@@ -17,15 +17,18 @@
 #include <vector>
 #include <memory>
 
-class FRTcpClient;
+class FRTCPClientBase;
+class FRUDPClientBase;
+class FRCNDEClient;
 
 class FR_LIB_EXPORT FRRobot
 {
 public:
 	/**
-	 * @brief  机器人接口类构造函数
+	 * @brief 机器人接口类构造函数
+	 * @param [in] _TLSEnable 机器人SDK集成指令协议通讯加密使能
 	 */
-	FRRobot();
+	FRRobot(bool _TLSEnable = false);
 
 	/**
 	 * @brief  与机器人控制器建立通讯
@@ -125,25 +128,66 @@ public:
 	errno_t MoveJ(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, float ovl, ExaxisPos *epos, float blendT, uint8_t offset_flag, DescPose *offset_pos);
 
 	/**
-	 * @brief  笛卡尔空间直线运动
+	 * @brief  关节空间运动(重载函数 不需要输入笛卡尔位置)
 	 * @param  [in] joint_pos  目标关节位置,单位deg
-	 * @param  [in] desc_pos   目标笛卡尔位姿
 	 * @param  [in] tool  工具坐标号，范围[0~14]
 	 * @param  [in] user  工件坐标号，范围[0~14]
 	 * @param  [in] vel  速度百分比，范围[0~100]
 	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
 	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] epos  扩展轴位置，单位mm
+	 * @param  [in] blendT [-1.0]-运动到位(阻塞)，[0~500.0]-平滑时间(非阻塞)，单位ms
+	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos  位姿偏移量
+	 * @return  错误码
+	 */
+	errno_t MoveJ(JointPos* joint_pos, int tool, int user, float vel, float acc, float ovl, ExaxisPos* epos, float blendT, uint8_t offset_flag, DescPose* offset_pos);
+
+	/**
+	 * @brief 笛卡尔空间直线运动(重载函数1 增加blendMode)
+	 * @param [in] joint_pos 目标关节位置,单位deg
+	 * @param [in] desc_pos 目标笛卡尔位姿
+	 * @param [in] tool 工具坐标号，范围[0~14]
+	 * @param [in] user 工件坐标号，范围[0~14]
+	 * @param [in] vel 速度百分比，范围[0~100]
+	 * @param [in] acc 加速度百分比，范围[0~100],暂不开放
+	 * @param [in] ovl 速度缩放因子[0~100]/物理速度(mm/s)
+	 * @param [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	 * @param [in] blendMode 过渡方式；0-内切过渡；1-角点过渡
+	 * @param [in] epos 扩展轴位置，单位mm
+	 * @param [in] search 0-不焊丝寻位，1-焊丝寻位
+	 * @param [in] offset_flag 0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param [in] offset_pos 位姿偏移量
+	 * @param [in] oacc 加速度缩放因子[0-100]/物理加速度(mm/s2)
+	 * @param [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
+	 * @param [in] overSpeedStrategy 超速处理策略，1-标准；2-超速时报错停止；3-自适应降速，默认为0
+     * @param [in] speedPercent 允许降速阈值百分比[0-100]，默认10%
+	 * @return 错误码
+	 */
+	errno_t MoveL(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, int blendMode, ExaxisPos *epos, uint8_t search, uint8_t offset_flag, DescPose *offset_pos, float oacc = 100.0, int velAccParamMode = 0, int overSpeedStrategy = 0, int speedPercent = 10);
+
+	/**
+	 * @brief  笛卡尔空间直线运动(重载函数2 不需要输入关节位置)
+	 * @param  [in] desc_pos   目标笛卡尔位姿
+	 * @param  [in] tool  工具坐标号，范围[0~14]
+	 * @param  [in] user  工件坐标号，范围[0~14]
+	 * @param  [in] vel  速度百分比，范围[0~100]
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] ovl  速度缩放因子[0~100]/物理速度(mm/s)
 	 * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
 	 * @param  [in] blendMode 过渡方式；0-内切过渡；1-角点过渡
 	 * @param  [in] epos  扩展轴位置，单位mm
 	 * @param  [in] search  0-不焊丝寻位，1-焊丝寻位
 	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
 	 * @param  [in] offset_pos  位姿偏移量
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @param  [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
 	 * @param  [in] overSpeedStrategy  超速处理策略，1-标准；2-超速时报错停止；3-自适应降速，默认为0
-     * @param  [in] speedPercent  允许降速阈值百分比[0-100]，默认10%
+	 * @param  [in] speedPercent  允许降速阈值百分比[0-100]，默认10%
 	 * @return  错误码
 	 */
-	errno_t MoveL(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, int blendMode, ExaxisPos *epos, uint8_t search, uint8_t offset_flag, DescPose *offset_pos, int overSpeedStrategy = 0, int speedPercent = 10);
+	errno_t MoveL(DescPose* desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, int blendMode, ExaxisPos* epos, uint8_t search, uint8_t offset_flag, DescPose* offset_pos, int config = -1, int velAccParamMode = 0, int overSpeedStrategy = 0, int speedPercent = 10);
+
 
 	/**
 	 * @brief  笛卡尔空间直线运动
@@ -164,6 +208,7 @@ public:
 	 * @return  错误码
 	 */
 	errno_t MoveL(JointPos* joint_pos, DescPose* desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, ExaxisPos* epos, uint8_t search, uint8_t offset_flag, DescPose* offset_pos, int overSpeedStrategy = 0, int speedPercent = 10);
+	
 	/**
 	 * @brief  笛卡尔空间圆弧运动
 	 * @param  [in] joint_pos_p  路径点关节位置,单位deg
@@ -184,11 +229,39 @@ public:
 	 * @param  [in] epos_t  扩展轴位置，单位mm
 	 * @param  [in] toffset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
 	 * @param  [in] offset_pos_t  位姿偏移量
-	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] ovl  速度缩放因子[0~100]/物理速度(mm/s)
 	 * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	 * @param  [in] oacc 加速度缩放因子[0-100]/物理加速度(mm/s2)
+	 * @param  [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
 	 * @return  错误码
 	 */
-	errno_t MoveC(JointPos *joint_pos_p, DescPose *desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos *epos_p, uint8_t poffset_flag, DescPose *offset_pos_p, JointPos *joint_pos_t, DescPose *desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos *epos_t, uint8_t toffset_flag, DescPose *offset_pos_t, float ovl, float blendR);
+	errno_t MoveC(JointPos *joint_pos_p, DescPose *desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos *epos_p, uint8_t poffset_flag, DescPose *offset_pos_p, JointPos *joint_pos_t, DescPose *desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos *epos_t, uint8_t toffset_flag, DescPose *offset_pos_t, float ovl, float blendR, float oacc = 100.0, int velAccParamMode = 0);
+
+	/**
+	 * @brief  笛卡尔空间圆弧运动 (重载函数1 不需要输入关节位置)
+	 * @param  [in] desc_pos_p   路径点笛卡尔位姿
+	 * @param  [in] ptool  工具坐标号，范围[0~14]
+	 * @param  [in] puser  工件坐标号，范围[0~14]
+	 * @param  [in] pvel  速度百分比，范围[0~100]
+	 * @param  [in] pacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_p  扩展轴位置，单位mm
+	 * @param  [in] poffset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos_p  位姿偏移量
+	 * @param  [in] desc_pos_t   目标点笛卡尔位姿
+	 * @param  [in] ttool  工具坐标号，范围[0~14]
+	 * @param  [in] tuser  工件坐标号，范围[0~14]
+	 * @param  [in] tvel  速度百分比，范围[0~100]
+	 * @param  [in] tacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_t  扩展轴位置，单位mm
+	 * @param  [in] toffset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos_t  位姿偏移量
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @param  [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
+	 * @return  错误码
+	 */
+	errno_t MoveC(DescPose* desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos* epos_p, uint8_t poffset_flag, DescPose* offset_pos_p, DescPose* desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos* epos_t, uint8_t toffset_flag, DescPose* offset_pos_t, float ovl, float blendR, int config = -1, int velAccParamMode = 0);
 
 	/**
 	 * @brief  笛卡尔空间整圆运动
@@ -206,14 +279,40 @@ public:
 	 * @param  [in] tvel  速度百分比，范围[0~100]
 	 * @param  [in] tacc  加速度百分比，范围[0~100],暂不开放
 	 * @param  [in] epos_t  扩展轴位置，单位mm
+	 * @param  [in] ovl  速度缩放因子[0~100]/物理速度(mm/s)
+	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos  位姿偏移量
+	 * @param  [in] oacc 加速度缩放因子[0-100]/物理加速度(mm/s2)
+	 * @param  [in] blendR -1：阻塞；0~1000：平滑半径
+	 * @param  [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
+	 * @return  错误码
+	 */
+	errno_t Circle(JointPos* joint_pos_p, DescPose* desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos* epos_p, JointPos* joint_pos_t, DescPose* desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos* epos_t, float ovl, uint8_t offset_flag, DescPose* offset_pos, double oacc = 100.0, double blendR = -1, int velAccParamMode = 0);
+
+	/**
+	 * @brief  笛卡尔空间整圆运动 (重载函数1 不需要输入关节位置)
+	 * @param  [in] desc_pos_p   路径点1笛卡尔位姿
+	 * @param  [in] ptool  工具坐标号，范围[0~14]
+	 * @param  [in] puser  工件坐标号，范围[0~14]
+	 * @param  [in] pvel  速度百分比，范围[0~100]
+	 * @param  [in] pacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_p  扩展轴位置，单位mm
+	 * @param  [in] desc_pos_t   路径点2笛卡尔位姿
+	 * @param  [in] ttool  工具坐标号，范围[0~14]
+	 * @param  [in] tuser  工件坐标号，范围[0~14]
+	 * @param  [in] tvel  速度百分比，范围[0~100]
+	 * @param  [in] tacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_t  扩展轴位置，单位mm
 	 * @param  [in] ovl  速度缩放因子，范围[0~100]
 	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
 	 * @param  [in] offset_pos  位姿偏移量
 	 * @param  [in] oacc 加速度百分比
 	 * @param  [in] blendR -1：阻塞；0~1000：平滑半径
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @param  [in] velAccParamMode 速度加速度参数模式；0-百分比；1-物理速度(mm/s)加速度(mm/s2)
 	 * @return  错误码
 	 */
-	errno_t Circle(JointPos* joint_pos_p, DescPose* desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos* epos_p, JointPos* joint_pos_t, DescPose* desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos* epos_t, float ovl, uint8_t offset_flag, DescPose* offset_pos, double oacc = 100.0, double blendR = -1);
+	errno_t Circle(DescPose* desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos* epos_p, DescPose* desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos* epos_t, float ovl, uint8_t offset_flag, DescPose* offset_pos, double oacc = 100.0, double blendR = -1, int config = -1, int velAccParamMode = 0);
 
 	/**
 	 * @brief  笛卡尔空间螺旋线运动
@@ -231,46 +330,86 @@ public:
 	 * @return  错误码
 	 */
 	errno_t NewSpiral(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, ExaxisPos *epos, float ovl, uint8_t offset_flag, DescPose *offset_pos, SpiralParam spiral_param);
+	
+	/**
+	 * @brief  笛卡尔空间螺旋线运动 (重载函数1 不需要输入关节位置)
+	 * @param  [in] desc_pos   目标笛卡尔位姿
+	 * @param  [in] tool  工具坐标号，范围[0~14]
+	 * @param  [in] user  工件坐标号，范围[0~14]
+	 * @param  [in] vel  速度百分比，范围[0~100]
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos  扩展轴位置，单位mm
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos  位姿偏移量
+	 * @param  [in] spiral_param  螺旋参数
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @return  错误码
+	 */
+	errno_t NewSpiral(DescPose* desc_pos, int tool, int user, float vel, float acc, ExaxisPos* epos, float ovl, uint8_t offset_flag, DescPose* offset_pos, SpiralParam spiral_param, int config = -1);
 
 	/**
 	 * @brief 伺服运动开始，配合ServoJ、ServoCart指令使用
+	 * @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	 * @param [in] filtertime 滤波时间，单位ms，默认0
+     * @param [in] gain位置环增益数组，长度应为6，依次对应J1~J6关节位置环增益；默认值{ -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 }
 	 * @return  错误码
 	 */
-	errno_t ServoMoveStart();
+	errno_t ServoMoveStart(int comType = 0, int filtertime = 0, std::vector<double> gain = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 });
 
 	/**
 	 * @brief 伺服运动结束，配合ServoJ、ServoCart指令使用
+	 * @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
 	 * @return  错误码
 	 */
-	errno_t ServoMoveEnd();
+	errno_t ServoMoveEnd(int comType = 0);
 
 	/**
-	 * @brief  关节空间伺服模式运动
-	 * @param  [in] joint_pos  目标关节位置,单位deg
-	 * @param  [in] axisPos  外部轴位置,单位mm
-	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放，默认为0
-	 * @param  [in] vel  速度百分比，范围[0~100]，暂不开放，默认为0
-	 * @param  [in] cmdT  指令下发周期，单位s，建议范围[0.001~0.0016]
-	 * @param  [in] filterT 滤波时间，单位s，暂不开放，默认为0
-	 * @param  [in] gain  目标位置的比例放大器，暂不开放，默认为0
-	 * @param  [in] id servoJ指令ID,默认为0
+	 * @brief 关节空间伺服模式运动
+	 * @param [in] joint_pos 目标关节位置,单位deg
+	 * @param [in] axisPos 外部轴位置,单位mm
+	 * @param [in] acc 加速度百分比，范围[0~100],暂不开放，默认为0
+	 * @param [in] vel 速度百分比，范围[0~100]，暂不开放，默认为0
+	 * @param [in] cmdT 指令下发周期，单位s，建议范围[0.001~0.0016]
+	 * @param [in] filterT 滤波时间，单位s，暂不开放，默认为0
+	 * @param [in] gain 目标位置的比例放大器，暂不开放，默认为0
+	 * @param [in] id servoJ指令ID,默认为0
+	 * @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
 	 * @return  错误码
 	 */
-	errno_t ServoJ(JointPos *joint_pos, ExaxisPos* axisPos, float acc, float vel, float cmdT, float filterT, float gain, int id = 0);
+	errno_t ServoJ(JointPos *joint_pos, ExaxisPos* axisPos, float acc, float vel, float cmdT, float filterT, float gain, int id = 0, int comType = 0);
 
 	/**
-	 * @brief  笛卡尔空间伺服模式运动
-	 * @param  [in]  mode  0-绝对运动(基坐标系)，1-增量运动(基坐标系)，2-增量运动(工具坐标系)
-	 * @param  [in]  desc_pos  目标笛卡尔位姿或位姿增量
-	 * @param  [in]  pos_gain  位姿增量比例系数，仅在增量运动下生效，范围[0~1]
-	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放，默认为0
-	 * @param  [in] vel  速度百分比，范围[0~100]，暂不开放，默认为0
-	 * @param  [in] cmdT  指令下发周期，单位s，建议范围[0.001~0.0016]
-	 * @param  [in] filterT 滤波时间，单位s，暂不开放，默认为0
-	 * @param  [in] gain  目标位置的比例放大器，暂不开放，默认为0
+	 * @brief 关节空间伺服模式运动(支持多点位一次输入)
+	 * @param [in] joint_pos 目标关节位置集合(最多支持10组),单位deg
+	 * @param [in] axisPos 外部轴位置,单位mm
+	 * @param [in] acc 加速度百分比，范围[0~100],暂不开放，默认为0
+	 * @param [in] vel 速度百分比，范围[0~100]，暂不开放，默认为0
+	 * @param [in] cmdT 指令下发周期，单位s，建议范围[0.001~0.0016]
+	 * @param [in] filterT 滤波时间，单位s，暂不开放，默认为0
+	 * @param [in] gain 目标位置的比例放大器，暂不开放，默认为0
+	 * @param [out] servoJCmdCount ServoJ指令点位计数[0-10000]
+	 * @param [in] id servoJ指令ID,默认为0
+	 * @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
 	 * @return  错误码
 	 */
-	errno_t ServoCart(int mode, DescPose *desc_pose, float pos_gain[6], float acc, float vel, float cmdT, float filterT, float gain);
+	errno_t ServoJ(std::vector<JointPos> joint_pos, ExaxisPos* axisPos, float acc, float vel, float cmdT, float filterT, float gain, int& servoJCmdCount, int id = 0, int comType = 0);
+
+
+	/**
+	 * @brief 笛卡尔空间伺服模式运动
+	 * @param [in] mode 0-绝对运动(基坐标系)，1-增量运动(基坐标系)，2-增量运动(工具坐标系)
+	 * @param [in] desc_pos 目标笛卡尔位姿或位姿增量
+	 * @param [in] exaxis 扩展轴位置
+	 * @param [in] pos_gain 位姿增量比例系数，仅在增量运动下生效，范围[0~1]
+	 * @param [in] acc 加速度百分比，范围[0~100],暂不开放，默认为0
+	 * @param [in] vel 速度百分比，范围[0~100]，暂不开放，默认为0
+	 * @param [in] cmdT 指令下发周期，单位s，建议范围[0.001~0.016]
+	 * @param [in] filterT 滤波时间，单位s，暂不开放，默认为0
+	 * @param [in] gain 目标位置的比例放大器，暂不开放，默认为0
+	 * @return 错误码
+	 */
+	errno_t ServoCart(int mode, DescPose *desc_pose, ExaxisPos exaxis, float pos_gain[6], float acc, float vel, float cmdT, float filterT, float gain);
 
 	/**
 	 * @brief  笛卡尔空间点到点运动
@@ -306,6 +445,18 @@ public:
 	errno_t SplinePTP(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, float ovl);
 
 	/**
+	 * @brief  关节空间样条运动 (重载函数1 不需要输入笛卡尔位置)
+	 * @param  [in] joint_pos  目标关节位置,单位deg
+	 * @param  [in] tool  工具坐标号，范围[0~14]
+	 * @param  [in] user  工件坐标号，范围[0~14]
+	 * @param  [in] vel  速度百分比，范围[0~100]
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @return  错误码
+	 */
+	errno_t SplinePTP(JointPos* joint_pos, int tool, int user, float vel, float acc, float ovl);
+
+	/**
 	 * @brief  样条运动结束
 	 * @return  错误码
 	 */
@@ -333,6 +484,22 @@ public:
 	 * @return  错误码
 	 */
 	errno_t NewSplinePoint(JointPos *joint_pos, DescPose *desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, int lastFlag);
+
+	/**
+	 * @brief 新样条指令点(重载函数1 不需要输入关节位置)
+	 * @param  [in] desc_pos   目标笛卡尔位姿
+	 * @param  [in] tool  工具坐标号，范围[0~14]
+	 * @param  [in] user  工件坐标号，范围[0~14]
+	 * @param  [in] vel  速度百分比，范围[0~100]
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	 * @param  [in] lastFlag 是否为最后一个点，0-否，1-是
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @return  错误码
+	 */
+	errno_t NewSplinePoint(DescPose* desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, int lastFlag, int config = -1);
+
 
 	/**
 	 * @brief 新样条运动结束
@@ -404,7 +571,7 @@ public:
 	/**
 	 * @brief  设置工具模拟量输出
 	 * @param  [in] id  io编号，范围[0]
-	 * @param  [in] value 电流或电压值百分比，范围[0~100]对应电流值[0~20mA]或电压[0~10V]
+	 * @param  [in] value 电流或电压值百分比，范围[0~100]对应电压[0~10V]
 	 * @param  [in] block  0-阻塞，1-非阻塞
 	 * @return  错误码
 	 */
@@ -472,7 +639,7 @@ public:
 	 * @brief  获取工具模拟量输入
 	 * @param  [in] id  io编号，范围[0]
 	 * @param  [in] block  0-阻塞，1-非阻塞
-	 * @param  [out] result  输入电流或电压值百分比，范围[0~100]对应电流值[0~20mS]或电压[0~10V]
+	 * @param  [out] result  输入电流或电压值百分比，范围[0~100]对应电压[0~10V]
 	 * @return  错误码
 	 */
 	errno_t GetToolAI(int id, uint8_t block, float *result);
@@ -514,7 +681,7 @@ public:
 	 * @brief 等待工具模拟量输入
 	 * @param  [in] id  io编号，范围[0]
 	 * @param  [in]  sign 0-大于，1-小于
-	 * @param  [in]  value 输入电流或电压值百分比，范围[0~100]对应电流值[0~20mS]或电压[0~10V]
+	 * @param  [in]  value 输入电流或电压值百分比，范围[0~100]对应电压[0~10V]
 	 * @param  [in]  max_time  最大等待时间，单位ms
 	 * @param  [in]  opt  超时后策略，0-程序停止并提示超时，1-忽略超时提示程序继续执行，2-一直等待
 	 * @return  错误码
@@ -522,11 +689,210 @@ public:
 	errno_t WaitToolAI(int id, int sign, float value, int max_time, int opt);
 
 	/**
-	 * @brief  设置全局速度
-	 * @param  [in]  vel  速度百分比，范围[0~100]
-	 * @return  错误码
+	 * @brief 设置控制箱可配置CI端口功能
+	 * @param [in] config CI0-CI7功能编码；
+	 * 0-无;1-起弧成功;2-焊机准备;3-传送带检测;4-暂停;5-恢复;6-启动;7-停止;
+	 * 8-暂停/恢复;9-启动/停止;10-脚踏拖动;11-移至作业原点;12-手自动切换;
+	 * 13-焊丝寻位成功;14-运动中断;15-启动主程序;16-启动倒带;17-启动确认;
+	 * 18-光电检测信号X;19-光电检测信号Y;20-外部急停输入信号1;21-外部急停输入信号2;
+	 * 22-一级缩减模式;23-二级缩减模式;24-三级缩减模式(停止);25-恢复焊接;26-终止焊接;
+	 * 27-辅助拖动开启;28-辅助拖动关闭;29-辅助拖动开启/关闭;30-清除所有错误;
+	 * 31-手自动切换(高低电平);32-使能;33-去使能;34-使能/去使能(上升下降沿);35-定点跟踪开始/结束
+	 * 36-进入安全速度移动;37-电流环拖动锁定;38-力传感器辅助锁定
+	 * @return 错误码
+	 */
+	errno_t SetDIConfig(int config[8]);
+
+	/**
+	 * @brief 获取控制箱可配置CI端口功能
+	 * @param [in] config CI0-CI7功能编码；
+	 * 0-无;1-起弧成功;2-焊机准备;3-传送带检测;4-暂停;5-恢复;6-启动;7-停止;
+	 * 8-暂停/恢复;9-启动/停止;10-脚踏拖动;11-移至作业原点;12-手自动切换;
+	 * 13-焊丝寻位成功;14-运动中断;15-启动主程序;16-启动倒带;17-启动确认;
+	 * 18-光电检测信号X;19-光电检测信号Y;20-外部急停输入信号1;21-外部急停输入信号2;
+	 * 22-一级缩减模式;23-二级缩减模式;24-三级缩减模式(停止);25-恢复焊接;26-终止焊接;
+	 * 27-辅助拖动开启;28-辅助拖动关闭;29-辅助拖动开启/关闭;30-清除所有错误;
+	 * 31-手自动切换(高低电平);32-使能;33-去使能;34-使能/去使能(上升下降沿);35-定点跟踪开始/结束;
+	 * 36-进入安全速度移动;37-电流环拖动锁定;38-力传感器辅助锁定
+	 * 201-外部急停输入信号1-双通道; 202-外部急停输入信号2-双通道; 203-一级缩减模式-双通道; 
+	 * 204-二级缩减模式-双通道; 205-三级缩减模式-双通道; 206-常规停止-双通道; 207-安全墙1-双通道; 208-安全墙2-双通道; 
+	 * 209-安全墙3-双通道; 210-安全墙4-双通道; 211-安全墙5-双通道; 212-安全墙6-双通道; 213-安全墙7-双通道;
+	 * 214-安全墙8-双通道; 215-安全停止重置-双通道;
+	 * @return 错误码
+	 */
+	errno_t GetDIConfig(int config[8]);
+
+	/**
+	 * @brief 设置可配置CO端口功能
+	 * @param [out] config CO0-CO7功能编码；
+	 * 0-无;1-机器人报错;2-机器人运动中;3-喷涂启停;4-喷涂清枪;5-送气信号;6-起弧信号;7-点动送丝;
+     * 8-反向送丝;9-JOB输入口1;10-JOB输入口2;11-JOB输入口3;12-传送带启停控制;13-机器人暂停中;14-到达作业原点;
+     * 15-到达干涉区;16-焊丝寻位启停控制;17-机器人启动完成;18-程序启动停止;19-自动手动模式;20-急停输出信号1-安全;
+     * 21-急停输出信号2-安全;22-LUA脚本程序运行停止;23-安全状态输出-安全;24-保护性停止状态输出-安全;
+     * 25-机器人运动中-安全;26-机器人缩减模式-安全;27-机器人非缩减模式-安全;28-机器人非停止;29-机器人报错-指令点错误;
+     * 30-机器人报错-驱动器错误;31-机器人报错-超出软限位错误;32-机器人报错-碰撞错误;33-机器人报错-活动从站数量错误;
+     * 34-机器人报错-从站错误;35-机器人报错-IO错误;36-机器人报错-夹爪错误;37-机器人报错-文件错误;38-机器人报错-奇异位姿错误;
+     * 39-机器人报错-驱动器通信错误;40-机器人报错-参数错误;41-机器人报错-外部轴超出软限位错误;42-机器人警告-警告;
+     * 43-机器人警告-安全门警告;44-机器人警告-运动警告;45-机器人警告-干涉区警告;46-机器人警告-安全墙警告;
+     * 47-使能状态;48-断线自动抬升中;49-立方体1干涉警告;50-立方体2干涉警告;51-立方体3干涉警告;52-立方体4干涉警告;
+	 * @return 错误码
+	 */
+	errno_t SetDOConfig(int config[8]);
+
+	/**
+	 * @brief 获取可配置CO端口功能
+	 * @param [out] config CO0-CO7功能编码；
+	 * 0-无;1-机器人报错;2-机器人运动中;3-喷涂启停;4-喷涂清枪;5-送气信号;6-起弧信号;7-点动送丝;
+     * 8-反向送丝;9-JOB输入口1;10-JOB输入口2;11-JOB输入口3;12-传送带启停控制;13-机器人暂停中;14-到达作业原点;
+     * 15-到达干涉区;16-焊丝寻位启停控制;17-机器人启动完成;18-程序启动停止;19-自动手动模式;20-急停输出信号1-安全;
+     * 21-急停输出信号2-安全;22-LUA脚本程序运行停止;23-安全状态输出-安全;24-保护性停止状态输出-安全;
+     * 25-机器人运动中-安全;26-机器人缩减模式-安全;27-机器人非缩减模式-安全;28-机器人非停止;29-机器人报错-指令点错误;
+     * 30-机器人报错-驱动器错误;31-机器人报错-超出软限位错误;32-机器人报错-碰撞错误;33-机器人报错-活动从站数量错误;
+     * 34-机器人报错-从站错误;35-机器人报错-IO错误;36-机器人报错-夹爪错误;37-机器人报错-文件错误;38-机器人报错-奇异位姿错误;
+     * 39-机器人报错-驱动器通信错误;40-机器人报错-参数错误;41-机器人报错-外部轴超出软限位错误;42-机器人警告-警告;
+     * 43-机器人警告-安全门警告;44-机器人警告-运动警告;45-机器人警告-干涉区警告;46-机器人警告-安全墙警告;
+     * 47-使能状态;48-断线自动抬升中;49-立方体1干涉警告;50-立方体2干涉警告;51-立方体3干涉警告;52-立方体4干涉警告;
+     * 201-急停输出信号1-双通道; 202-急停输出信号2-双通道; 203-安全状态输出-双通道; 204-保护性停止状态输出-双通道; 205-机器人运动中-双通道;
+     * 206-机器人缩减模式-双通道; 207-机器人非缩减模式-双通道;
+	 * @return 错误码
+	 */
+	errno_t GetDOConfig(int config[8]);
+
+	/**
+	 * @brief 设置末端可配置End-CI端口功能
+	 * @param [in] config End CI0-CI1功能编码；
+	 * 0-无;1-拖动示教工具开关;2-点记录信号;3-手自动切换（脉冲信号）;4-TPD记录启动/停止;5-暂停运动;
+		6-恢复运动;7-启动;8-停止;9-暂停/恢复;10-启动/停止;11-力传感器辅助拖动开启;12-力传感器辅助拖动关闭;
+		13-力传感器辅助拖动开启/关闭;14-激光检测信号X;15-激光检测信号Y;16-PTP运动至作业原点;17-运动中断，根据信号停止当前运动;
+		18-启动主程序;19-启动倒带;20-启动确认;21-恢复焊接;22-终止焊接;23-清除错误;24-手自动切换（高低电平）
+		25-使能;26-去使能;27-使能/去使能;28-激光伺服跟踪启停信号;
+	 * @return 错误码
+	 */
+	errno_t SetToolDIConfig(int config[2]);
+
+	/**
+	 * @brief 获取末端可配置End-CI端口功能
+	 * @param [out] config End CI0-CI1功能编码；
+	 * 0-无;1-拖动示教工具开关;2-点记录信号;3-手自动切换（脉冲信号）;4-TPD记录启动/停止;5-暂停运动;
+		6-恢复运动;7-启动;8-停止;9-暂停/恢复;10-启动/停止;11-力传感器辅助拖动开启;12-力传感器辅助拖动关闭;
+		13-力传感器辅助拖动开启/关闭;14-激光检测信号X;15-激光检测信号Y;16-PTP运动至作业原点;17-运动中断，根据信号停止当前运动;
+		18-启动主程序;19-启动倒带;20-启动确认;21-恢复焊接;22-终止焊接;23-清除错误;24-手自动切换（高低电平）
+		25-使能;26-去使能;27-使能/去使能;28-激光伺服跟踪启停信号;
+	 * @return 错误码
+	 */
+	errno_t GetToolDIConfig(int config[2]);
+
+	///**
+	// * @brief 设置末端可配置End-DO端口功能
+	// * @param [in] config End DO0-DO1功能编码；
+	// * @return 错误码
+	// */
+	//errno_t SetToolDOConfig(int config[2]);
+
+	///**
+	// * @brief 获取末端可配置End-DO端口功能
+	// * @param [out] config End DO0-DO1功能编码；
+	// * @return 错误码
+	// */
+	//errno_t GetToolDOConfig(int config[2]);
+
+	/**
+	 * @brief 设置控制箱可配置CI有效状态
+	 * @param [in] config CI0-CI7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t SetDIConfigLevel(int config[8]);
+
+	/**
+	 * @brief 获取控制箱可配置CI有效状态
+	 * @param [out] config CI0-CI7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t GetDIConfigLevel(int config[8]);
+
+	/**
+	 * @brief 设置控制箱可配置CO有效状态
+	 * @param [in] config CO0-CO7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t SetDOConfigLevel(int config[8]);
+
+	/**
+	 * @brief 获取控制箱可配置CO有效状态
+	 * @param [out] config CO0-CO7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t GetDOConfigLevel(int config[8]);
+
+	/**
+	 * @brief 设置末端可配置CI有效状态
+	 * @param [in] config CI0-CI1端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t SetToolDIConfigLevel(int config[2]);
+
+	/**
+	 * @brief 获取末端可配置CI有效状态
+	 * @param [out] config CI0-CI1端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t GetToolDIConfigLevel(int config[2]);
+
+	///**
+	// * @brief 设置末端可配置CO有效状态
+	// * @param [in] config CO0-CO1端口有效状态；0-高电平有效；1-低电平有效
+	// * @return 错误码
+	// */
+	//errno_t SetToolDOConfigLevel(int config[2]);
+
+	///**
+	// * @brief 获取末端可配置CO有效状态
+	// * @param [out] config CO0-CO7端口有效状态；0-高电平有效；1-低电平有效
+	// * @return 错误码
+	// */
+	//errno_t GetToolDOConfigLevel(int config[2]);
+
+	/**
+	 * @brief 设置控制箱标准DI有效状态
+	 * @param [in] config DI0-DI7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t SetStandardDILevel(int config[8]);
+
+	/**
+	 * @brief 获取控制箱标准DI有效状态
+	 * @param [out] config DI0-DI7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t GetStandardDILevel(int config[8]);
+
+	/**
+	 * @brief 设置控制箱标准DO有效状态
+	 * @param [in] config DO0-DO7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t SetStandardDOLevel(int config[8]);
+
+	/**
+	 * @brief 获取控制箱标准DO有效状态
+	 * @param [out] config DO0-DO7端口有效状态；0-高电平有效；1-低电平有效
+	 * @return 错误码
+	 */
+	errno_t GetStandardDOLevel(int config[8]);
+
+	/**
+	 * @brief 设置全局速度
+	 * @param [in] vel 速度百分比，范围[0~100]
+	 * @return 错误码
 	 */
 	errno_t SetSpeed(int vel);
+
+	/**
+	 * @brief 即时设置全局速度
+	 * @param [in] vel 速度百分比，范围[0~100]
+	 * @return 错误码
+	 */
+	errno_t SetSpeedInstant(int vel);
 
 	/**
 	 * @brief  设置系统变量值
@@ -603,18 +969,18 @@ public:
 
 	/**
 	 * @brief  设置外部工具坐标系
-	 * @param  [in] id 坐标系编号，范围[0~14]
-	 * @param  [in] etcp  工具中心点相对末端法兰中心位姿
-	 * @param  [in] etool  待定
+	 * @param  [in] id 坐标系编号，20-39对应外部工具坐标系0-19
+	 * @param  [in] etcp 基座到外部固定工具TCP位姿
+	 * @param  [in] etool 安装在机器人末端的工件坐标系位姿
 	 * @return  错误码
 	 */
 	errno_t SetExToolCoord(int id, DescPose *etcp, DescPose *etool);
 
 	/**
 	 * @brief  设置外部工具坐标系列表
-	 * @param  [in] id 坐标系编号，范围[0~14]
-	 * @param  [in] etcp  工具中心点相对末端法兰中心位姿
-	 * @param  [in] etool  待定
+	 * @param  [in] id 坐标系编号，20-39对应外部工具坐标系0-19
+	 * @param  [in] etcp 基座到外部固定工具TCP位姿
+	 * @param  [in] etool 安装在机器人末端的工件坐标系位姿
 	 * @return  错误码
 	 */
 	errno_t SetExToolList(int id, DescPose *etcp, DescPose *etool);
@@ -667,6 +1033,14 @@ public:
 	 * @return  错误码
 	 */
 	errno_t SetLoadCoord(DescTran *coord);
+
+	/**
+	 * @brief  设置末端负载质心坐标
+	 * @param  [in] loadNum 负载编号
+	 * @param  [in] coord 质心坐标，单位mm
+	 * @return  错误码
+	 */
+	errno_t SetLoadCoord(int loadNum, DescTran* coord);
 
 	/**
 	 * @brief  设置机器人安装方式
@@ -902,6 +1276,30 @@ public:
 	errno_t GetInverseKinHasSolution(int type, DescPose *desc_pos, JointPos *joint_pos_ref, uint8_t *result);
 
 	/**
+	 * @brief 逆运动学求解，笛卡尔空间包含扩展轴位置
+	 * @param [in] type 0-绝对位姿(基坐标系)，1-增量位姿(基坐标系)，2-增量位姿(工具坐标系)
+	 * @param [in] desc_pos 笛卡尔位姿
+	 * @param [in] exaxis 扩展轴位置
+	 * @param [in] tool 工具号
+	 * @param [in] workPiece 工件号
+	 * @param [out] joint_pos 关节位置
+	 * @param [in] config 关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @return 错误码
+	 */
+	errno_t GetInverseKinExaxis(int type, DescPose desc_pos, ExaxisPos exaxis, int tool, int workPiece, JointPos& joint_pos, int config = -1);
+
+	/**
+     * @brief 获取机器人8组逆解
+     * @param [in] tcfPose 笛卡尔位姿
+     * @param [in] tool 工具坐标系
+     * @param [in] workpiece 工件坐标系
+     * @param [in] exPos 扩展轴位置
+     * @param [out] jointPos 输出8组关节角度
+     * @return 错误码
+     */
+	errno_t TCFToAllJoint(DescPose tcfPose, int tool, int workpiece, ExaxisPos exPos, std::vector<JointPos>& jointPos);
+
+	/**
 	 * @brief  正运动学求解
 	 * @param  [in] joint_pos 关节位置
 	 * @param  [out] desc_pos 笛卡尔位姿
@@ -1068,6 +1466,15 @@ public:
 	errno_t MoveTPD(char name[30], uint8_t blend, float ovl);
 
 	/**
+	 * @brief 运动到TPD轨迹记录起点
+	 * @param [in] name 轨迹文件名
+	 * @param [in] moveType 运动类型；0-PTP; 1-LIN
+	 * @param [in] ovl 速度缩放百分比，范围[0~100]
+	 * @return 错误码
+	 */
+	errno_t MoveToTPDStart(char name[30], uint8_t moveType, float ovl);
+
+	/**
 	 * @brief  轨迹预处理
 	 * @param  [in] name  轨迹文件名
 	 * @param  [in] ovl 速度缩放百分比，范围[0~100]
@@ -1096,11 +1503,12 @@ public:
 	errno_t GetTrajectoryPointNum(int *pnum);
 
 	/**
-	 * @brief  设置轨迹运行中的速度
-	 * @param  [in] ovl 速度百分比
-	 * @return  错误码
+	 * @brief 设置轨迹运行中的速度
+	 * @param [in] ovl 速度百分比[0-100.0]
+	 * @param [in] mode 模式；0-降速模式；1-直接切换
+	 * @return 错误码
 	 */
-	errno_t SetTrajectoryJSpeed(float ovl);
+	errno_t SetTrajectoryJSpeed(float ovl, int mode = 0);
 
 	/**
 	 * @brief  设置轨迹运行中的力和扭矩
@@ -1154,21 +1562,21 @@ public:
 	/**
 	 * @brief  设置开机自动加载默认的作业程序
 	 * @param  [in] flag  0-开机不自动加载默认程序，1-开机自动加载默认程序
-	 * @param  [in] program_name 作业程序名及路径，如"/fruser/movej.lua"，其中"/fruser/"为固定路径
+	 * @param  [in] program_name 作业程序名，如"movej.lua"
 	 * @return  错误码
 	 */
 	errno_t LoadDefaultProgConfig(uint8_t flag, char program_name[64]);
 
 	/**
 	 * @brief  加载指定的作业程序
-	 * @param  [in] program_name 作业程序名及路径，如"/fruser/movej.lua"，其中"/fruser/"为固定路径
+	 * @param  [in] program_name 作业程序名，如"movej.lua"
 	 * @return  错误码
 	 */
 	errno_t ProgramLoad(char program_name[64]);
 
 	/**
 	 * @brief  获取已加载的作业程序名
-	 * @param  [out] program_name 作业程序名及路径，如"/fruser/movej.lua"，其中"/fruser/"为固定路径
+	 * @param  [out] program_name 作业程序名，如"movej.lua"
 	 * @return  错误码
 	 */
 	errno_t GetLoadedProgram(char program_name[64]);
@@ -1213,8 +1621,10 @@ public:
 
 	/**
 	 * @brief  配置夹爪
-	 * @param  [in] company  夹爪厂商，1-Robotiq，2-慧灵，3-天机，4-大寰，5-知行
-	 * @param  [in] device  设备号，Robotiq(0-2F-85系列)，慧灵(0-NK系列,1-Z-EFG-100)，天机(0-TEG-110)，大寰(0-PGI-140)，知行(0-CTPM2F20)
+	 * @param  [in] company  夹爪厂商，1-ROBOTIQ，2-慧灵，3-天机，4-大寰，5-知行，6-钧舵，7-美团，8-增广
+	 * @param  [in] device  设备号，ROBOTIQ(0-2F-85;1-2F-140;2-真空夹爪;3-三指夹爪;4-Hand-E)，
+								   慧灵(0-Z-EFG-RNM;1-Z-EFG-100;2-Z-EFG-20P;3-Z-EFG-50)，天机(0-TEG-110)，大寰(0-PGI-140)，
+								   知行(0-CTPM2F20)，钧舵(0-RG,1-REG)，美团(0-MT-ACTUATOR)，增广(0-RM-GB-11-40-2-ITG)
 	 * @param  [in] softvesion  软件版本号，暂不使用，默认为0
 	 * @param  [in] bus 设备挂在末端总线位置，暂不使用，默认为0
 	 * @return  错误码
@@ -1223,8 +1633,10 @@ public:
 
 	/**
 	 *@brief  获取夹爪配置
-	 *@param  [out] company  夹爪厂商，1-Robotiq，2-慧灵，3-天机，4-大寰，5-知行
-	 *@param  [out] device  设备号，Robotiq(0-2F-85系列)，慧灵(0-NK系列,1-Z-EFG-100)，天机(0-TEG-110)，大寰(0-PGI-140)，知行(0-CTPM2F20)
+	 *@param  [out] company  夹爪厂商，1-Robotiq，2-慧灵，3-天机，4-大寰，5-知行，6-钧舵，7-美团，8-增广
+	 *@param  [out] device  设备号，ROBOTIQ(0-2F-85;1-2F-140;2-真空夹爪;3-三指夹爪;4-Hand-E)，
+								   慧灵(0-Z-EFG-RNM;1-Z-EFG-100;2-Z-EFG-20P;3-Z-EFG-50)，天机(0-TEG-110)，大寰(0-PGI-140)，
+								   知行(0-CTPM2F20)，钧舵(0-RG,1-REG)，美团(0-MT-ACTUATOR)，增广(0-RM-GB-11-40-2-ITG)
 	 *@param  [out] softvesion  软件版本号，暂不使用，默认为0
 	 *@param  [out] bus 设备挂在末端总线位置，暂不使用，默认为0
 	 *@return  错误码
@@ -1256,10 +1668,10 @@ public:
 	errno_t MoveGripper(int index, int pos, int vel, int force, int max_time, uint8_t block, int type, double rotNum, int rotVel, int rotTorque);
 
 	/**
-	 * @brief  获取夹爪运动状态
-	 * @param  [out] fault  0-无错误，1-有错误
-	 * @param  [out] staus  0-运动未完成，1-运动完成
-	 * @return  错误码
+	 * @brief 获取夹爪运动状态
+	 * @param [out] fault 0-无错误，其他-有错误
+	 * @param [out] status 0-运动未完成，1-运动完成未检测到物体，2-运动完成检测到物体，3-运动完成检测到物体掉落
+	 * @return 错误码
 	 */
 	errno_t GetGripperMotionDone(uint16_t *fault, uint8_t *status);
 
@@ -1471,56 +1883,108 @@ public:
      * @param  [in] isNoBlock 阻塞标志，0-阻塞；1-非阻塞
 	 * @return  错误码
 	 */
-	errno_t FT_Control(uint8_t flag, int sensor_id, uint8_t select[6], ForceTorque *ft, float ft_pid[6], uint8_t adj_sign, uint8_t ILC_sign, float max_dis, float max_ang, int filter_Sign = 0, int posAdapt_sign = 0, int isNoBlock = 0);
+	errno_t FT_Control(uint8_t flag, int sensor_id, uint8_t select[6], ForceTorque *ft, float ft_pid[6], uint8_t adj_sign, 
+	uint8_t ILC_sign, float max_dis, float max_ang, int filter_Sign = 0, int posAdapt_sign = 0, int isNoBlock = 0);
 
 	/**
-	 * @brief  螺旋线探索
-	 * @param  [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
-	 * @param  [in] dr 每圈半径进给量
-	 * @param  [in] ft 插入动作触发力，单位N
-	 * @param  [in] max_t_ms 最大探索时间，单位ms
-	 * @param  [in] max_vel 最大线速度，单位mm/s
+	 * @brief  恒力控制
+	 * @param  [in] flag 0-关闭恒力控制，1-开启恒力控制
+	 * @param  [in] sensor_id 力传感器编号
+	 * @param  [in] select  选择六个自由度是否检测碰撞，0-不检测，1-检测
+	 * @param  [in] ft  碰撞力/扭矩，fx,fy,fz,tx,ty,tz
+	 * @param  [in] ft_pid 力pid参数，力矩pid参数
+	 * @param  [in] adj_sign 自适应启停控制，0-关闭，1-开启
+	 * @param  [in] ILC_sign ILC启停控制， 0-停止，1-训练，2-实操
+	 * @param  [in] max_dis 最大调整距离，单位mm
+	 * @param  [in] max_ang 最大调整角度，单位deg
+	 * @param  [in] M rx、ry质量参数[0.1-10],默认2
+	 * @param  [in] B rx、ry阻尼参数[0.1-50],默认8
+	 * @param  [in] polishRadio 打磨半径，单位mm
+	 * @param  [in] filter_Sign 滤波开启标志 0-关；1-开，默认关闭
+	 * @param  [in] posAdapt_sign 姿态顺应开启标志 0-关；1-开，默认关闭
+	 * @param  [in] isNoBlock 阻塞标志，0-阻塞；1-非阻塞
 	 * @return  错误码
 	 */
-	errno_t FT_SpiralSearch(int rcs, float dr, float ft, float max_t_ms, float max_vel);
+	errno_t FT_Control(uint8_t flag, int sensor_id, uint8_t select[6], ForceTorque* ft, float ft_pid[6], uint8_t adj_sign, 
+	uint8_t ILC_sign, float max_dis, float max_ang, double M[2], double B[2], double polishRadio = 0.0, int filter_Sign = 0, int posAdapt_sign = 0,  int isNoBlock = 0);
 
 	/**
-	 * @brief  旋转插入
-	 * @param  [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
-	 * @param  [in] angVelRot 旋转角速度，单位deg/s
-	 * @param  [in] ft  力/扭矩阈值，fx,fy,fz,tx,ty,tz，范围[0~100]
-	 * @param  [in] max_angle 最大旋转角度，单位deg
-	 * @param  [in] orn 力/扭矩方向，1-沿z轴方向，2-绕z轴方向
-	 * @param  [in] max_angAcc 最大旋转加速度，单位deg/s^2，暂不使用，默认为0
-	 * @param  [in] rotorn  旋转方向，1-顺时针，2-逆时针
+	 * @brief  恒力控制
+	 * @param  [in] flag 0-关闭恒力控制，1-开启恒力控制
+	 * @param  [in] sensor_id 力传感器编号
+	 * @param  [in] select  选择六个自由度是否检测碰撞，0-不检测，1-检测
+	 * @param  [in] ft  碰撞力/扭矩，fx,fy,fz,tx,ty,tz
+	 * @param  [in] ft_pid 力pid参数，力矩pid参数
+	 * @param  [in] adj_sign 自适应启停控制，0-关闭，1-开启
+	 * @param  [in] ILC_sign ILC启停控制， 0-停止，1-训练，2-实操
+	 * @param  [in] max_dis 最大调整距离，单位mm
+	 * @param  [in] max_ang 最大调整角度，单位deg
+	 * @param  [in] M rx、ry质量参数[0.1-10],默认2
+	 * @param  [in] B rx、ry阻尼参数[0.1-50],默认8
+	 * @param  [in] threshold rx、ry启动阈值[0-10],默认0.2
+	 * @param  [in] adjustCoeff rx、ry力矩调节系数[0-1],默认1
+	 * @param  [in] polishRadio 打磨半径，单位mm
+	 * @param  [in] filter_Sign 滤波开启标志 0-关；1-开，默认关闭
+	 * @param  [in] posAdapt_sign 姿态顺应开启标志 0-关；1-开，默认关闭
+	 * @param  [in] isNoBlock 阻塞标志，0-阻塞；1-非阻塞
 	 * @return  错误码
 	 */
-	errno_t FT_RotInsertion(int rcs, float angVelRot, float ft, float max_angle, uint8_t orn, float max_angAcc, uint8_t rotorn);
+	errno_t FT_Control(uint8_t flag, int sensor_id, uint8_t select[6], ForceTorque* ft, float ft_pid[6], uint8_t adj_sign, 
+		uint8_t ILC_sign, float max_dis, float max_ang, double M[2], double B[2], double threshold[2], double adjustCoeff[2], double polishRadio = 0.0, int filter_Sign = 0, int posAdapt_sign = 0, int isNoBlock = 0);
+
 
 	/**
-	 * @brief  直线插入
-	 * @param  [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
-	 * @param  [in] ft  动作终止力阈值，单位N，范围[0~100]
-	 * @param  [in] lin_v 直线速度，单位mm/s
-	 * @param  [in] lin_a 直线加速度，单位mm/s^2，暂不使用
-	 * @param  [in] max_dis 最大插入距离，单位mm
-	 * @param  [in] linorn  插入方向，0-负方向，1-正方向
-	 * @return  错误码
+	 * @brief 螺旋线探索
+	 * @param [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
+	 * @param [in] dr 每圈半径进给量
+	 * @param [in] ft 插入动作触发力，单位N
+	 * @param [in] max_t_ms 最大探索时间，单位ms
+	 * @param [in] max_vel 最大线速度，单位mm/s
+	 * @param [in] strategy 未检测到力/力矩的处理策略，0-报错；1-警告，继续运动
+	 * @return 错误码
 	 */
-	errno_t FT_LinInsertion(int rcs, float ft, float lin_v, float lin_a, float max_dis, uint8_t linorn);
+	errno_t FT_SpiralSearch(int rcs, float dr, float ft, float max_t_ms, float max_vel, int strategy = 0);
 
 	/**
-	 * @brief  表面定位
-	 * @param  [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
-	 * @param  [in] dir  移动方向，1-正方向，2-负方向
-	 * @param  [in] axis 移动轴，1-x轴，2-y轴，3-z轴
-	 * @param  [in] lin_v 探索直线速度，单位mm/s
-	 * @param  [in] lin_a 探索直线加速度，单位mm/s^2，暂不使用，默认为0
-	 * @param  [in] max_dis 最大探索距离，单位mm
-	 * @param  [in] ft  动作终止力阈值，单位N
+	 * @brief 旋转插入
+	 * @param [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
+	 * @param [in] angVelRot 旋转角速度，单位deg/s
+	 * @param [in] ft  力/扭矩阈值，fx,fy,fz,tx,ty,tz，范围[0~100]
+	 * @param [in] max_angle 最大旋转角度，单位deg
+	 * @param [in] orn 力/扭矩方向，1-沿z轴方向，2-绕z轴方向
+	 * @param [in] max_angAcc 最大旋转加速度，单位deg/s^2，暂不使用，默认为0
+	 * @param [in] rotorn  旋转方向，1-顺时针，2-逆时针
+	 * @param [in] strategy 未检测到力/力矩的处理策略，0-报错；1-警告，继续运动
 	 * @return  错误码
 	 */
-	errno_t FT_FindSurface(int rcs, uint8_t dir, uint8_t axis, float lin_v, float lin_a, float max_dis, float ft);
+	errno_t FT_RotInsertion(int rcs, float angVelRot, float ft, float max_angle, uint8_t orn, float max_angAcc, uint8_t rotorn, int strategy = 0);
+
+	/**
+	 * @brief 直线插入
+	 * @param [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
+	 * @param [in] ft  动作终止力阈值，单位N，范围[0~100]
+	 * @param [in] lin_v 直线速度，单位mm/s
+	 * @param [in] lin_a 直线加速度，单位mm/s^2，暂不使用
+	 * @param [in] max_dis 最大插入距离，单位mm
+	 * @param [in] linorn  插入方向，0-负方向，1-正方向
+	 * @param [in] strategy 未检测到力/力矩的处理策略，0-报错；1-警告，继续运动
+	 * @return 错误码
+	 */
+	errno_t FT_LinInsertion(int rcs, float ft, float lin_v, float lin_a, float max_dis, uint8_t linorn, int strategy = 0);
+
+	/**
+	 * @brief 表面定位
+	 * @param [in] rcs 参考坐标系，0-工具坐标系，1-基坐标系
+	 * @param [in] dir  移动方向，1-正方向，2-负方向
+	 * @param [in] axis 移动轴，1-x轴，2-y轴，3-z轴
+	 * @param [in] lin_v 探索直线速度，单位mm/s
+	 * @param [in] lin_a 探索直线加速度，单位mm/s^2，暂不使用，默认为0
+	 * @param [in] max_dis 最大探索距离，单位mm
+	 * @param [in] ft  动作终止力阈值，单位N
+	 * @param [in] strategy 未检测到力/力矩的处理策略，0-报错；1-警告，继续运动
+	 * @return 错误码
+	 */
+	errno_t FT_FindSurface(int rcs, uint8_t dir, uint8_t axis, float lin_v, float lin_a, float max_dis, float ft, int strategy = 0);
 
 	/**
 	 * @brief  计算中间平面位置开始
@@ -1653,6 +2117,15 @@ public:
 	errno_t ConveyorSetParam(float para[6], int followType = 0, int startDis = 0, int endDis = 100);
 
 	/**
+	* @brief 传送带原地跟踪参数配置
+	* @param [in] trackMode 0-时间；1-距离；2-时间和距离任意满足一个
+	* @param [in] trackTime 跟踪时间，单位s
+	* @param [in] trackDis 跟踪距离，单位mm
+	* @return 错误码
+	*/
+	int SetStationaryTrackPara(int trackMode, double trackTime, int trackDis);
+
+	/**
 	 * @brief 传动带抓取点补偿
 	 * @param [in] cmp 补偿位置 double[3]{x, y, z}
 	 * @return 错误码
@@ -1701,7 +2174,8 @@ public:
 
 	/**
 	 * @brief 获取SDK与机器人的通讯状态
-	 * @param [out]  state 通讯状态，0-通讯正常，1-通讯异常
+	 * @param [out] state 通讯状态，0-通讯正常;1-通讯断开;2-正在重连
+	 * @return 错误码
 	 */
 	errno_t GetSDKComState(int *state);
 
@@ -1759,7 +2233,7 @@ public:
 	errno_t GetDHCompensation(double dhCompensation[6]);
 
 	/**
-	 * @brief 点位表切换
+	 * @brief 点位表切换并应用
 	 * @param [in] pointTableName 要切换的点位表名称    pointTable1.db
 	 * @return 错误码
 	 */
@@ -1791,7 +2265,7 @@ public:
 
 	/**
 	 * @brief 焊接开始
-	 * @param [in] ioType io类型 0-控制器IO； 1-扩展IO
+	 * @param [in] ioType io类型 0-控制器IO； 1-数字通信协议UDP；2-数字通信协议ModbusTCP
 	 * @param [in] arcNum 焊机配置文件编号
 	 * @param [in] timeout 起弧超时时间
 	 * @return 错误码
@@ -1873,26 +2347,29 @@ public:
 
 	/**
 	 * @brief 设置摆动参数
-	 * @param [in] weaveNum 摆焊参数配置编号
-	 * @param [in] weaveType 摆动类型 0-三角波摆动(LIN/ARC/Circle)；1-垂直L型三角波摆动(LIN/ARC/Circle)；2-圆形摆动-顺时针(LIN)；3-圆形摆动-逆时针(LIN)；4-正弦波摆动(LIN/ARC/Circle)；5-垂直L型正弦波摆动(LIN/ARC/Circle)；6-立焊三角摆动
-	 * @param [in] weaveFrequency 摆动频率(Hz)
-	 * @param [in] weaveIncStayTime 摆动等待时间 0-周期不包含等待时间；1-周期包含等待时间
-	 * @param [in] weaveRange 摆动幅度(mm)
-	 * @param [in] weaveLeftRange 垂直三角摆动左侧边长度(mm)
-	 * @param [in] weaveRightRange 垂直三角摆动右侧边长度(mm)
-	 * @param [in] additionalStayTime 垂直三角摆动零点停留时间(mm)
-	 * @param [in] weaveLeftStayTime 摆动左停留时间(ms)
-	 * @param [in] weaveRightStayTime 摆动右停留时间(ms)
+	 * @param [in] weaveNum 摆焊参数配置编号[0-7]
+	 * @param [in] weaveType 摆动类型 0-三角波摆动(LIN/ARC/Circle)；1-垂直L型三角波摆动(LIN/ARC/Circle)；2-圆形摆动-顺时针(LIN)；3-圆形摆动-逆时针(LIN)；4-正弦波摆动(LIN/ARC/Circle)；5-垂直L型正弦波摆动(LIN/ARC/Circle)；6-立焊三角摆动[0-9]
+	 * @param [in] weaveFrequency 摆动频率(Hz)[>0]
+	 * @param [in] weaveIncStayTime 摆动等待时间 0-周期不包含等待时间；1-周期包含等待时间[0-1]
+	 * @param [in] weaveRange 摆动幅度(mm)[>0]
+	 * @param [in] weaveLeftRange 垂直三角摆动左侧边长度(mm)[>=0]
+	 * @param [in] weaveRightRange 垂直三角摆动右侧边长度(mm)[>=]
+	 * @param [in] additionalStayTime 垂直三角摆动零点停留时间(mm)[>=0]
+	 * @param [in] weaveLeftStayTime 摆动左停留时间(ms)[>=0]
+	 * @param [in] weaveRightStayTime 摆动右停留时间(ms)[>=0]
 	 * @param [in] weaveCircleRadio 圆形摆动-回调比例(0-100%)
-	 * @param [in] weaveStationary 摆动位置等待，0-等待时间内位置继续移动；1-等待时间内位置静止
-	 * @param [in] weaveYawAngle 摆动方向方位角(绕摆动Z轴旋转)，单位°
-	 * @param [in] weaveRotAngle 摆动方向侧倾角(绕摆动X轴偏转)，单位°
+	 * @param [in] weaveStationary 摆动位置等待，0-等待时间内位置继续移动；1-等待时间内位置静止[0-1]
+	 * @param [in] weaveYawAngle 摆动方向方位角(绕摆动Z轴旋转)，单位°[-180-180]
+	 * @param [in] weaveRotAngle 摆动方向侧倾角(绕摆动X轴偏转)，单位°[-180-180]
+	 * @param [in] weavePendulumLength 摇枪摆动的摆长，单位mm 
+	 * @param [in] weavePendulumAngle 摇枪摆动的摆角，单位°
 	 * @return 错误码
 	 */
 	errno_t WeaveSetPara(int weaveNum, int weaveType, double weaveFrequency, 
                             int weaveIncStayTime, double weaveRange, double weaveLeftRange, 
                             double weaveRightRange, int additionalStayTime, int weaveLeftStayTime, 
-                            int weaveRightStayTime, int weaveCircleRadio, int weaveStationary, double weaveYawAngle, double weaveRotAngle = 0);
+                            int weaveRightStayTime, int weaveCircleRadio, int weaveStationary, double weaveYawAngle, 
+							double weaveRotAngle = 0, double weavePendulumLength = 0, double weavePendulumAngle = 0);
 
 	/**
 	 * @brief 即时设置摆动参数
@@ -1922,6 +2399,35 @@ public:
 	 * @return 错误码
 	 */
 	errno_t WeaveEnd(int weaveNum);
+
+	/**
+	 * @brief 设置摆动结束回周期零点
+	 * @param [in] flag 摆动结束是否回周期零点；0-不回周期零点；1-回周期零点
+	 * @return 错误码
+	 */
+	errno_t SetWeaveBackCenterConfig(int flag);
+
+	/**
+	 * @brief 获取摆动结束回周期零点参数
+	 * @param [out] flag 摆动结束是否回周期零点；0-不回周期零点；1-回周期零点
+	 * @return 错误码
+	 */
+	errno_t GetWeaveBackCenterConfig(int& flag);
+
+	/**
+	 * @brief 设置摆动实时偏移
+	 * @param [in] offset 实时偏移量[mm，°]
+	 * @return 错误码
+	 */
+	errno_t SetWeaveOffsetRT(DescPose offset);
+
+	/**
+	 * @brief 设置运动实时偏移
+	 * @param [in] mode 摆动坐标系；0-工件坐标系；1-基坐标系；2-工具坐标系；3-摆动坐标系
+	 * @param [in] offset 实时偏移量[mm，°]
+	 * @return 错误码
+	 */
+	errno_t SetCartOffsetRT(int mode, DescPose offset);
 
 	/**
 	 * @brief 正向送丝
@@ -2006,6 +2512,14 @@ public:
 	 * @return 错误码
 	 */
 	errno_t LuaUpload(std::string filePath);
+
+	/**
+	 * @brief 上传Lua文件
+	 * @param [in] filePath 本地lua文件路径名
+	 * @param [in] luaFormatErrStr lua文件校验错误信息
+	 * @return 错误码
+	 */
+	errno_t LuaUpload(std::string filePath, std::string& luaFormatErrStr);
 
 	/**
 	 * @brief 删除Lua文件
@@ -2212,9 +2726,10 @@ public:
 	 * @param [out] reconnectEnable	通讯断开自动重连使能 0-不使能 1-使能
 	 * @param [out] reconnectPeriod	重连周期间隔(ms)
 	 * @param [out] reconnectNum	重连次数
+	 * @param [out] selfStart 重启控制箱后是否自动重连；0-不重连；1-重连
 	 * @return 错误码
 	 */
-	errno_t ExtDevGetUDPComParam(std::string& ip, int& port, int& period, int& lossPkgTime, int& lossPkgNum, int& disconnectTime, int& reconnectEnable, int& reconnectPeriod, int& reconnectNum);
+	errno_t ExtDevGetUDPComParam(std::string& ip, int& port, int& period, int& lossPkgTime, int& lossPkgNum, int& disconnectTime, int& reconnectEnable, int& reconnectPeriod, int& reconnectNum, int& selfConnect);
 
 	/**
 	* @brief 加载UDP通信
@@ -2378,6 +2893,26 @@ public:
 	errno_t ExtAxisParamConfig(int axisID, int axisType, int axisDirection, double axisMax, double axisMin, double axisVel, double axisAcc, double axisLead, int encResolution, double axisOffect, int axisCompany, int axisModel, int axisEncType);
 
 	/**
+	 * @brief UDP扩展轴参数获取
+	 * @param [in] axisID 扩展轴号[1-4]
+	 * @param [out] axisType 扩展轴类型 0-平移；1-旋转
+	 * @param [out] axisDirection 扩展轴方向 0-正向；1-方向
+	 * @param [out] axisMax 扩展轴最大位置 mm
+	 * @param [out] axisMin 扩展轴最小位置 mm
+	 * @param [out] axisVel 速度mm/s
+	 * @param [out] axisAcc 加速度mm/s2
+	 * @param [out] axisLead 导程mm
+	 * @param [out] encResolution 编码器分辨率
+	 * @param [out] axisOffect焊缝起始点扩展轴偏移量
+	 * @param [out] axisCompany 驱动器厂家 1-禾川；2-汇川；3-松下
+	 * @param [out] axisModel 驱动器型号 1-禾川-SV-XD3EA040L-E，2-禾川-SV-X2EA150A-A，1-汇川-SV620PT5R4I，1-松下-MADLN15SG，2-松下-MSDLN25SG，3-松下-MCDLN35SG
+	 * @param [out] axisEncType 编码器类型  0-增量；1-绝对值
+	 * @return 错误码
+	 */
+	errno_t ExtAxisGetParamConfig(int axisID, int& axisType, int& axisDirection, double& axisMax, double& axisMin, double& axisVel, double& axisAcc, double& axisLead, int& encResolution, double& axisOffect, int& axisCompany, int& axisModel, int& axisEncType);
+
+
+	/**
 	 * @brief 获取扩展轴驱动器配置信息  -- 接口失效，暂时注释 2024.06.05
 	 * @param [in] axisId 轴号[1-4]
 	 * @param [out] axisCompany 驱动器厂家 1-禾川；2-汇川；3-松下
@@ -2423,14 +2958,14 @@ public:
 	 */
 	 errno_t ExtAxisComputeECoordSys(DescPose& coord);
 
-	/**
-	 * @brief 应用扩展轴坐标系
-	 * @param [in]  axisCoordNum 坐标系编号
-	 * @param [in]  toolNum 工具号
-	 * @param [in]  coord 坐标系值
-	 * @param [in]  calibFlag 标定标志 0-否，1-是
-	 * @return 错误码
-	 */
+	 /**
+	  * @brief 应用扩展轴坐标系
+	  * @param [in]  axisCoordNum 扩展轴号；bit0-bit3对应扩展轴1-扩展轴4；如应用扩展轴[1，2]，axisCoordNum值为3
+	  * @param [in]  toolNum 扩展轴坐标系编号
+	  * @param [in]  coord 坐标系值
+	  * @param [in]  calibFlag 标定标志 0-否，1-是
+	  * @return 错误码
+	  */
 	 errno_t ExtAxisActiveECoordSys(int axisCoordNum, int toolNum, DescPose coord, int calibFlag);
 
 	 /**
@@ -2456,7 +2991,7 @@ public:
 
 	/**
 	 * @brief  UDP扩展轴与机器人关节运动同步运动
-	 * @param  [in] joerrno_t_pos  目标关节位置,单位deg
+	 * @param  [in] joint_pos  目标关节位置,单位deg
 	 * @param  [in] desc_pos   目标笛卡尔位姿
 	 * @param  [in] tool  工具坐标号，范围[0~14]
 	 * @param  [in] user  工件坐标号，范围[0~14]
@@ -2470,6 +3005,22 @@ public:
 	 * @return  错误码
 	 */
 	 errno_t ExtAxisSyncMoveJ(JointPos joint_pos, DescPose desc_pos, int tool, int user, float vel, float acc, float ovl, ExaxisPos epos, float blendT, uint8_t offset_flag, DescPose offset_pos);
+
+	 /**
+	 * @brief  UDP扩展轴与机器人关节运动同步运动 (重载函数 不需要输入笛卡尔位置)
+	 * @param  [in] joint_pos  目标关节位置,单位deg
+	 * @param  [in] tool  工具坐标号，范围[0~14]
+	 * @param  [in] user  工件坐标号，范围[0~14]
+	 * @param  [in] vel  速度百分比，范围[0~100]
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] epos  扩展轴位置，单位mm
+	 * @param  [in] blendT [-1.0]-运动到位(阻塞)，[0~500.0]-平滑时间(非阻塞)，单位ms
+	 * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos  位姿偏移量
+	 * @return  错误码
+	 */
+	 errno_t ExtAxisSyncMoveJ(JointPos joint_pos, int tool, int user, float vel, float acc, float ovl, ExaxisPos epos, float blendT, uint8_t offset_flag, DescPose offset_pos);
 
 	/**
 	 * @brief  UDP扩展轴与机器人直线运动同步运动
@@ -2487,6 +3038,23 @@ public:
 	 * @return  错误码
 	 */
 	 errno_t ExtAxisSyncMoveL(JointPos joint_pos, DescPose desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, ExaxisPos epos, uint8_t offset_flag, DescPose offset_pos);
+
+	 /**
+	  * @brief  UDP扩展轴与机器人直线运动同步运动 (重载函数 不需要输入关节位置)
+	  * @param  [in] desc_pos   目标笛卡尔位姿
+	  * @param  [in] tool  工具坐标号，范围[0~14]
+	  * @param  [in] user  工件坐标号，范围[0~14]
+	  * @param  [in] vel  速度百分比，范围[0~100]
+	  * @param  [in] acc  加速度百分比，范围[0~100],暂不开放
+	  * @param  [in] ovl  速度缩放因子，范围[0~100]
+	  * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	  * @param  [in] epos  扩展轴位置，单位mm
+	  * @param  [in] offset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	  * @param  [in] offset_pos  位姿偏移量
+	  * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	  * @return  错误码
+	  */
+	 errno_t ExtAxisSyncMoveL(DescPose desc_pos, int tool, int user, float vel, float acc, float ovl, float blendR, ExaxisPos epos, uint8_t offset_flag, DescPose offset_pos, int config = -1);
 
 	 /**
 	  * @brief  UDP扩展轴与机器人圆弧运动同步运动
@@ -2514,6 +3082,32 @@ public:
 	  */
 	 errno_t ExtAxisSyncMoveC(JointPos joint_pos_p, DescPose desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos epos_p, uint8_t poffset_flag, DescPose offset_pos_p, JointPos joint_pos_t, DescPose desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos epos_t, uint8_t toffset_flag, DescPose offset_pos_t, float ovl, float blendR);
 	
+	 /**
+	 * @brief  UDP扩展轴与机器人圆弧运动同步运动 (重载函数 不需要输入关节位置)
+	 * @param  [in] desc_pos_p   路径点笛卡尔位姿
+	 * @param  [in] ptool  工具坐标号，范围[0~14]
+	 * @param  [in] puser  工件坐标号，范围[0~14]
+	 * @param  [in] pvel  速度百分比，范围[0~100]
+	 * @param  [in] pacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_p  扩展轴位置，单位mm
+	 * @param  [in] poffset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos_p  位姿偏移量
+	 * @param  [in] desc_pos_t   目标点笛卡尔位姿
+	 * @param  [in] ttool  工具坐标号，范围[0~14]
+	 * @param  [in] tuser  工件坐标号，范围[0~14]
+	 * @param  [in] tvel  速度百分比，范围[0~100]
+	 * @param  [in] tacc  加速度百分比，范围[0~100],暂不开放
+	 * @param  [in] epos_t  扩展轴位置，单位mm
+	 * @param  [in] toffset_flag  0-不偏移，1-基坐标系/工件坐标系下偏移，2-工具坐标系下偏移
+	 * @param  [in] offset_pos_t  位姿偏移量
+	 * @param  [in] ovl  速度缩放因子，范围[0~100]
+	 * @param  [in] blendR [-1.0]-运动到位(阻塞)，[0~1000.0]-平滑半径(非阻塞)，单位mm
+	 * @param  [in] config 逆解关节空间配置，[-1]-参考当前关节位置解算，[0~7]-依据特定关节空间配置求解
+	 * @return  错误码
+	 */
+	 errno_t ExtAxisSyncMoveC(DescPose desc_pos_p, int ptool, int puser, float pvel, float pacc, ExaxisPos epos_p, uint8_t poffset_flag, DescPose offset_pos_p, DescPose desc_pos_t, int ttool, int tuser, float tvel, float tacc, ExaxisPos epos_t, uint8_t toffset_flag, DescPose offset_pos_t, float ovl, float blendR, int config = -1);
+
+
 	/**
 	* @brief  焊丝寻位开始
 	* @param  [in] refPos  1-基准点 2-接触点
@@ -2568,25 +3162,25 @@ public:
 	
 	 /**
 	  * @brief  电弧跟踪控制
-	  * @param  [in] flag 开关，0-关；1-开
-	  * @param  [in] dalayTime 滞后时间，单位ms
-	  * @param  [in] isLeftRight 左右偏差补偿
+	  * @param  [in] flag 开关，0-关；1-开[0-1]
+	  * @param  [in] dalayTime 滞后时间，单位ms[>=0]
+	  * @param  [in] isLeftRight 左右偏差补偿[0-1]
 	  * @param  [in] klr 左右调节系数(灵敏度);
-	  * @param  [in] tStartLr 左右开始补偿时间cyc
-	  * @param  [in] stepMaxLr 左右每次最大补偿量 mm
-	  * @param  [in] sumMaxLr 左右总计最大补偿量 mm
-	  * @param  [in] isUpLow 上下偏差补偿
+	  * @param  [in] tStartLr 左右开始补偿时间cyc[>=3]
+	  * @param  [in] stepMaxLr 左右每次最大补偿量 mm[>0]
+	  * @param  [in] sumMaxLr 左右总计最大补偿量 mm[>0]
+	  * @param  [in] isUpLow 上下偏差补偿[0-1]
 	  * @param  [in] kud 上下调节系数(灵敏度);
-	  * @param  [in] tStartUd 上下开始补偿时间cyc
-	  * @param  [in] stepMaxUd 上下每次最大补偿量 mm
-	  * @param  [in] sumMaxUd 上下总计最大补偿量
-	  * @param  [in] axisSelect 上下坐标系选择，0-摆动；1-工具；2-基座
-	  * @param  [in] referenceType 上下基准电流设定方式，0-反馈；1-常数
-	  * @param  [in] referSampleStartUd 上下基准电流采样开始计数(反馈);，cyc
-	  * @param  [in] referSampleCountUd 上下基准电流采样循环计数(反馈);，cyc
-	  * @param  [in] referenceCurrent 上下基准电流mA
-	  * @param  [in] offsetType 偏置跟踪类型，0-不偏置；1-采样；2-百分比
-	  * @param  [in] offsetParameter 偏置参数；采样(偏置采样开始时间，默认采一周期)；百分比(偏置百分比(-100 ~ 100))
+	  * @param  [in] tStartUd 上下开始补偿时间cyc[>=3]
+	  * @param  [in] stepMaxUd 上下每次最大补偿量 mm[>=(referSampleStartUd + referSampleCountUd)]
+	  * @param  [in] sumMaxUd 上下总计最大补偿量 [>0]
+	  * @param  [in] axisSelect 上下坐标系选择，0-摆动；1-工具；2-基座[0-2]
+	  * @param  [in] referenceType 上下基准电流设定方式，0-反馈；1-常数[0-1]
+	  * @param  [in] referSampleStartUd 上下基准电流采样开始计数(反馈);[>=3]
+	  * @param  [in] referSampleCountUd 上下基准电流采样循环计数(反馈);[>0]
+	  * @param  [in] referenceCurrent 上下基准电流mA[>0]
+	  * @param  [in] offsetType 偏置跟踪类型，0-不偏置；1-采样；2-百分比[0-2]
+	  * @param  [in] offsetParameter 偏置参数；采样(偏置采样开始时间，默认采一周期)[>=3]；百分比(偏置百分比[-100 ~ 100])
 	  * @return  错误码
 	  */
 	 errno_t ArcWeldTraceControl(int flag, double delaytime, int isLeftRight, double klr, double tStartLr, double stepMaxLr, double sumMaxLr, int isUpLow, double kud, double tStartUd, double stepMaxUd, double sumMaxUd, int axisSelect, int referenceType, double referSampleStartUd, double referSampleCountUd, double referenceCurrent, int offsetType = 0, int offsetParameter = 0);
@@ -2798,124 +3392,131 @@ public:
 	  */
 	errno_t AxleSensorRegWrite(int devAddr, int regHAddr, int regLAddr, int regNum, int data1, int data2, int isNoBlock);
 
-		/**
-		 * @brief  设置控制箱DO停止/暂停后输出是否复位
-		 * @param  [in] resetFlag  0-不复位；1-复位
-		 * @return  错误码
-		 */
-		errno_t SetOutputResetCtlBoxDO(int resetFlag);
+	/**
+	* @brief 设置控制箱DO停止/暂停后输出是否复位
+	* @param [in] resetFlag 0-不复位；1-复位
+	* @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
+	* @return 错误码
+	*/
+	errno_t SetOutputResetCtlBoxDO(int resetFlag, int reloadFlag = 0);
 
 	 /**
-	  * @brief  设置控制箱AO停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
-	  * @return  错误码
+	  * @brief 设置控制箱AO停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
+	  * @return 错误码
 	  */
-		errno_t SetOutputResetCtlBoxAO(int resetFlag);
+	errno_t SetOutputResetCtlBoxAO(int resetFlag, int reloadFlag = 0);
 
 	 /**
-	  * @brief  设置末端工具DO停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
-	  * @return  错误码
+	  * @brief 设置末端工具DO停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
+	  * @return 错误码
 	  */
-		errno_t SetOutputResetAxleDO(int resetFlag);
+	errno_t SetOutputResetAxleDO(int resetFlag, int reloadFlag = 0);
 	 
 	 /**
-	  * @brief  设置末端工具AO停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
+	  * @brief 设置末端工具AO停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
 	  * @return  错误码
 	  */
-		errno_t SetOutputResetAxleAO(int resetFlag);
+	errno_t SetOutputResetAxleAO(int resetFlag, int reloadFlag = 0);
 	
 	 /**
-	  * @brief  设置扩展DO停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
+	  * @brief 设置扩展DO停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
 	  * @return  错误码
 	  */
-		errno_t SetOutputResetExtDO(int resetFlag);
+	 errno_t SetOutputResetExtDO(int resetFlag, int reloadFlag = 0);
 
 	 /**
-	  * @brief  设置扩展AO停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
+	  * @brief 设置扩展AO停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
 	  * @return  错误码
 	  */
-		errno_t SetOutputResetExtAO(int resetFlag);
+	 errno_t SetOutputResetExtAO(int resetFlag, int reloadFlag = 0);
 
 	 /**
-	  * @brief  设置SmartTool停止/暂停后输出是否复位
-	  * @param  [in] resetFlag  0-不复位；1-复位
+	  * @brief 设置SmartTool停止/暂停后输出是否复位
+	  * @param [in] resetFlag  0-不复位；1-复位
+	  * @param [in] reloadFlag 暂停恢复后是否重加载，0-不加载；1-加载
 	  * @return  错误码
 	  */
-		errno_t SetOutputResetSmartToolDO(int resetFlag);
+	 errno_t SetOutputResetSmartToolDO(int resetFlag, int reloadFlag = 0);
 	
 	 /**
 	  * @brief  仿真摆动开始
 	  * @param  [in] weaveNum  摆动参数编号
 	  * @return  错误码
 	  */
-		errno_t WeaveStartSim(int weaveNum);
+	errno_t WeaveStartSim(int weaveNum);
 
 	 /**
 	  * @brief  仿真摆动结束
 	  * @param  [in] weaveNum  摆动参数编号
 	  * @return  错误码
 	  */
-		errno_t WeaveEndSim(int weaveNum);
+	errno_t WeaveEndSim(int weaveNum);
 
 	 /**
 	  * @brief  开始轨迹检测预警(不运动)
 	  * @param  [in] weaveNum   摆动参数编号
 	  * @return  错误码
 	  */
-		errno_t WeaveInspectStart(int weaveNum);
+	errno_t WeaveInspectStart(int weaveNum);
 
 	 /**
 	  * @brief 结束轨迹检测预警(不运动)
 	  * @param  [in] weaveNum   摆动参数编号
 	  * @return  错误码
 	  */
-		errno_t WeaveInspectEnd(int weaveNum);
+	errno_t WeaveInspectEnd(int weaveNum);
 
 	 /**
 	  * @brief 扩展IO-配置焊机气体检测信号
 	  * @param  [in] DONum  气体检测信号扩展DO编号
 	  * @return  错误码
 	  */
-		errno_t SetAirControlExtDoNum(int DONum);
+	errno_t SetAirControlExtDoNum(int DONum);
 	
 	 /**
 	  * @brief 扩展IO-配置焊机起弧信号
 	  * @param  [in] DONum  焊机起弧信号扩展DO编号
 	  * @return  错误码
 	  */
-		errno_t SetArcStartExtDoNum(int DONum);
+	errno_t SetArcStartExtDoNum(int DONum);
 
 	 /**
 	  * @brief 扩展IO-配置焊机反向送丝信号
 	  * @param  [in] DONum  反向送丝信号扩展DO编号
 	  * @return  错误码
 	  */
-		errno_t SetWireReverseFeedExtDoNum(int DONum);
+	errno_t SetWireReverseFeedExtDoNum(int DONum);
 
 	 /**
 	  * @brief 扩展IO-配置焊机正向送丝信号
 	  * @param  [in] DONum  正向送丝信号扩展DO编号
 	  * @return  错误码
 	  */
-		errno_t SetWireForwardFeedExtDoNum(int DONum);
+	errno_t SetWireForwardFeedExtDoNum(int DONum);
 
 	 /**
 	  * @brief 扩展IO-配置焊机起弧成功信号
 	  * @param  [in] DINum  起弧成功信号扩展DI编号
 	  * @return  错误码
 	  */
-		errno_t SetArcDoneExtDiNum(int DINum);
+	errno_t SetArcDoneExtDiNum(int DINum);
 
 	 /**
 	  * @brief 扩展IO-配置焊机准备信号
 	  * @param  [in] DINum  焊机准备信号扩展DI编号
 	  * @return  错误码
 	  */
-		errno_t SetWeldReadyExtDiNum(int DINum);
+	errno_t SetWeldReadyExtDiNum(int DINum);
 
 	 /**
 	  * @brief 扩展IO-配置焊接中断恢复信号
@@ -2923,7 +3524,37 @@ public:
 	  * @param  [in] abortWeldDINum  焊接中断后退出焊接信号扩展DI编号
 	  * @return  错误码
 	  */
-	    errno_t SetExtDIWeldBreakOffRecover(int reWeldDINum, int abortWeldDINum);
+	 errno_t SetExtDIWeldBreakOffRecover(int reWeldDINum, int abortWeldDINum);
+
+	 /**
+	  * @brief 获取扩展DI功能配置
+	  * @param [out] DIConfig 扩展DI输入配置；DIConfig[0]-焊机准备扩展DI端口；
+											 DIConfig[1]-起弧成功扩展DI端口；
+											 DIConfig[2]-焊接中断恢复扩展DI端口；
+											 DIConfig[3]-焊接中断退出扩展DI端口；
+											 DIConfig[4]-焊丝寻位成功扩展DI端口；
+											 DIConfig[5]-激光焊机运行状态扩展DI端口；
+											 DIConfig[6]-激光焊机故障状态扩展DI端口；
+											 DIConfig[7-15]-预留
+	  * @return  错误码
+	  */
+	 errno_t GetExtDIConfig(int DIConfig[16]);
+
+	 /**
+	  * @brief 获取扩展DO功能配置
+	  * @param [out] DOConfig 扩展DO输入配置；DOConfig[0]-焊机起弧扩展DO端口；
+											 DOConfig[1]-气体检测扩展DO端口；
+											 DOConfig[2]-正向送丝扩展DO端口；
+											 DOConfig[3]-反向送丝扩展DO端口；
+											 DOConfig[4]-焊丝寻位扩展DO端口；
+											 DOConfig[5]-焊机控制模式扩展DO端口；
+											 DOConfig[6]-激光焊机使能扩展DO端口；
+											 DOConfig[7]-激光焊机启动(出光)扩展DO端口；
+											 DOConfig[8]-激光焊机复位扩展DO端口；
+											 DOConfig[9-15]-预留
+	  * @return  错误码
+	  */
+	 errno_t GetExtDOConfig(int DOConfig[16]);
 
 	 /**
 	  * @brief 设置机器人碰撞检测方法
@@ -2950,9 +3581,10 @@ public:
 	
 	/**
 	* @brief 关节扭矩控制开始
+	* @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
 	* @return  错误码
 	*/
-	errno_t ServoJTStart();
+	errno_t ServoJTStart(int comType = 0);
 
 	/**
 	* @brief 关节扭矩控制
@@ -2963,10 +3595,23 @@ public:
 	errno_t ServoJT(float torque[], double interval);
 
 	/**
+	* @brief 关节扭矩控制
+	* @param [in] torque j1~j6关节扭矩，单位Nm
+	* @param [in] interval 指令周期，单位s，范围[0.001~0.008]
+	* @param [in] checkFlag 检测策略 0-不限制；1-限制功率；2-限制速度；3-功率和速度同时限制
+	* @param [in] jPowerLimit 关节最大功率限制(W)
+	* @param [in] jVelLimit 关节最大速度(°/s)
+	* @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	* @return 错误码
+	*/
+	errno_t ServoJT(float torque[], double interval, int checkFlag, double jPowerLimit[6], double jVelLimit[6], int comType = 0);
+
+	/**
 	* @brief 关节扭矩控制结束
+	* @param [in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
 	* @return  错误码
 	*/
-	errno_t ServoJTEnd();
+	errno_t ServoJTEnd(int comType = 0);
 
 	/**
 	 * @brief 设置机器人 20004 端口反馈周期
@@ -3115,47 +3760,60 @@ public:
 	errno_t GetAxleLuaEnableStatus(int status[]);
 
 	/**
-	 * @brief 设置末端LUA末端设备启用类型
-	 * @param forceSensorEnable 力传感器启用状态，0-不启用；1-启用
-	 * @param gripperEnable 夹爪启用状态，0-不启用；1-启用
-	 * @param IOEnable IO设备启用状态，0-不启用；1-启用
-	 * @return  错误码
-	 */
-	errno_t SetAxleLuaEnableDeviceType(int forceSensorEnable, int gripperEnable, int IOEnable);
+	* @brief 设置末端LUA末端设备启用类型
+	* @param [in] forceSensorEnable 力传感器启用状态，0-不启用；1-启用
+	* @param [in] gripperEnable 夹爪启用状态，0-不启用；1-启用
+	* @param [in] IOEnable IO设备启用状态，0-不启用；1-启用
+	* @param [in] dexhandEnable 灵巧手设备启用状态，0-不启用；1-启用
+	* @param [in] suckerEnable 末端吸盘设备启用状态，0-不启用；1-启用；
+	* 默认-1：不传或传-1时按原四参数下发，兼容未升级控制器
+	* @return 错误码
+	*/
+	errno_t SetAxleLuaEnableDeviceType(int forceSensorEnable, int gripperEnable, int IOEnable, int dexhandEnable, int suckerEnable = -1);
 
 	/**
 	 * @brief 获取末端LUA末端设备启用类型
-	 * @param enable enable[0]:forceSensorEnable 力传感器启用状态，0-不启用；1-启用
-	 * @param enable enable[1]:gripperEnable 夹爪启用状态，0-不启用；1-启用
-	 * @param enable enable[2]:IOEnable IO设备启用状态，0-不启用；1-启用
+	 * @param [out] forceSensorEnable 力传感器启用状态，0-不启用；1-启用
+	 * @param [out] gripperEnable 夹爪启用状态，0-不启用；1-启用
+	 * @param [out] IOEnable IO设备启用状态，0-不启用；1-启用
+	 * @param [out] dexhandEnable 灵巧手启用状态，0-不启用；1-启用
 	 * @return  错误码
 	 */
-	errno_t GetAxleLuaEnableDeviceType(int* forceSensorEnable, int* gripperEnable, int* IOEnable);
+	errno_t GetAxleLuaEnableDeviceType(int* forceSensorEnable, int* gripperEnable, int* IOEnable, int* dexhandEnable);
 
 	/**
 	 * @brief 获取当前配置的末端设备
-	 * @param forceSensorEnable 力传感器启用设备编号 0-未启用；1-启用
-	 * @param gripperEnable 夹爪启用设备编号，0-不启用；1-启用
-	 * @param IODeviceEnable IO设备启用设备编号，0-不启用；1-启用
+	 * @param [out] forceSensorEnable 力传感器启用设备编号 0-未启用；1-启用
+	 * @param [out] gripperEnable 夹爪启用设备编号，0-不启用；1-启用
+	 * @param [out] IODeviceEnable IO设备启用设备编号，0-不启用；1-启用
+	 * @param [out] decHandEnable 灵巧手启用设备编号，0-不启用；1-启用
 	 * @return  错误码
 	 */
-	errno_t GetAxleLuaEnableDevice(int forceSensorEnable[], int gripperEnable[], int IODeviceEnable[]);
+	errno_t GetAxleLuaEnableDevice(int forceSensorEnable[], int gripperEnable[], int IODeviceEnable[], int decHandEnable[]);
 
 	/**
 	 * @brief 设置启用夹爪动作控制功能
 	 * @param id 夹爪设备编号
-	 * @param func func[0]-夹爪使能；func[1]-夹爪初始化；2-位置设置；3-速度设置；4-力矩设置；6-读夹爪状态；7-读初始化状态；8-读故障码；9-读位置；10-读速度；11-读力矩
+	 * @param func func[0]-夹爪使能；func[1]-夹爪初始化；func[2]-位置设置；func[3]-速度设置；func[4]-力矩设置；func[6]-读夹爪状态；
+         func[7]-读初始化状态；func[8]-读故障码；func[9]-读位置；func[10]-读速度；func[11]-读力矩; func[12]-旋转夹爪旋转圈数设置； 
+         func[13]-旋转夹爪旋转速度设置； func[14]-旋转夹爪旋转力矩设置； func[15]-读旋转夹爪状态；func[16]-读旋转夹爪初始化状态；
+         func[17]-读旋转夹爪圈数；func[18]-读旋转夹爪速度；func[19]-读旋转夹爪力矩；func[20]-多轴同步运动设置；func[21]-故障清除指令；
+         func[22]-单轴运行状态；func[23]-所有轴运行状态；
 	 * @return  错误码
 	 */
-	errno_t SetAxleLuaGripperFunc(int id, int func[]);
+	errno_t SetAxleLuaGripperFunc(int id, int func[32]);
 
 	/**
 	 * @brief 获取启用夹爪动作控制功能
 	 * @param id 夹爪设备编号
-	 * @param func func[0]-夹爪使能；func[1]-夹爪初始化；2-位置设置；3-速度设置；4-力矩设置；6-读夹爪状态；7-读初始化状态；8-读故障码；9-读位置；10-读速度；11-读力矩
+	 * @param func func[0]-夹爪使能；func[1]-夹爪初始化；func[2]-位置设置；func[3]-速度设置；func[4]-力矩设置；func[6]-读夹爪状态；
+         func[7]-读初始化状态；func[8]-读故障码；func[9]-读位置；func[10]-读速度；func[11]-读力矩; func[12]-旋转夹爪旋转圈数设置； 
+         func[13]-旋转夹爪旋转速度设置； func[14]-旋转夹爪旋转力矩设置； func[15]-读旋转夹爪状态；func[16]-读旋转夹爪初始化状态；
+         func[17]-读旋转夹爪圈数；func[18]-读旋转夹爪速度；func[19]-读旋转夹爪力矩；func[20]-多轴同步运动设置；func[21]-故障清除指令；
+         func[22]-单轴运行状态；func[23]-所有轴运行状态；
 	 * @return  错误码
 	 */
-	errno_t GetAxleLuaGripperFunc(int id, int func[]);
+	errno_t GetAxleLuaGripperFunc(int id, int func[32]);
 
 	/**
 	 * @brief 设置控制器外设协议LUA文件名
@@ -3267,11 +3925,19 @@ public:
 	errno_t SetWeldMachineCtrlModeExtDoNum(int DONum);
 
 	/**
-	 * @brief 设置焊机控制模式
-	 * @param mode 焊机控制模式;0-一元化
-	 * @return 错误码
-	 */
-	errno_t SetWeldMachineCtrlMode(int mode);
+	* @brief 设置焊机控制模式
+	* @param [in] mode 焊机控制模式;0-直流一元模式；1-脉冲一元模式；2-JOB模式；3-近控模式；4-分别模式；5-CC/CV模式；6-TIG；7-CMT,8-松下-有脉冲模式，9-松下-无脉冲模式
+	* @param [in] ioType 控制类型；0-控制箱IO;1-数字通信协议(UDP);2-数字通信协议(ModbusTCP)
+	* @return 错误码
+	*/
+	errno_t SetWeldMachineCtrlMode(int mode, int ioType = 1);
+
+	/**
+	* @brief 获取焊机控制模式
+	* @param [out] mode 焊机控制模式;0-直流一元模式；1-脉冲一元模式；2-JOB模式；3-近控模式；4-分别模式；5-CC/CV模式；6-TIG；7-CMT
+	* @return 错误码
+	*/
+	errno_t GetWeldMachineCtrlMode(int& mode);
 
 	/**
 	* @brief 开始奇异位姿保护
@@ -3402,13 +4068,19 @@ public:
 
 	/**
 	 * @brief 激光轨迹记录
-	 * @param [in] enable 是否使能焊接中断恢复
-	 * @param [in] length 焊缝重叠距离(mm)
-	 * @param [in] velocity 机器人回到再起弧点速度百分比(0-100)
-	 * @param [in] moveType 机器人运动到再起弧点方式；0-LIN；1-PTP
+	 * @param [in] status 0-停止记录；1-实时跟踪；2-开始记录；3-轨迹复现；4-边记录边复现
+	 * @param [in] delayMode 数据处理方式。0-延时时间；1-延时距离
+	 * @param [in] delayTime 激光传感器起始点运动到机器人焊枪处所需要的时间(ms)
+	 * @param [in] delayDisExAxisNum 延时距离对应外部轴号，bit0-3对应轴1-4
+	 * @param [in] delayDis 激光传感器起始点运动到机器人焊枪处所需要的距离(mm/°)
+	 * @param [in] sensitivePara 补偿灵敏度系数(0~1)
+	 * @param [in] trackMode 定点跟踪类型。0-扩展轴异步运动；1-机器人
+	 * @param [in] triggerMode 定点跟踪触发方式。0-跟踪时长；1-IO
+	 * @param [in] runTime 机器人定点跟踪时长(s)
+	 * @param [in] speed 机器人运动速度百分比
 	 * @return 错误码
 	 */
-	errno_t LaserSensorRecord(int status, int delayMode, int delayTime, int delayDisExAxisNum, double delayDis, double sensitivePara, double speed);
+	errno_t LaserSensorRecord(int status, int delayMode, int delayTime, int delayDisExAxisNum, double delayDis, double sensitivePara, int trackMode, int triggerMode, int runTime, double speed);
 
 	errno_t LaserTrackingLaserOn(int weldId);
 
@@ -3420,7 +4092,158 @@ public:
 
 	errno_t LaserTrackingSearchStart(int direction, DescTran directionPoint, int vel, int distance, int timeout, int posSensorNum);
 
+
+	/**
+	 * @brief 激光外设打开关闭函数
+	 * @param [in] OnOff 0-关闭 1-打开
+	 * @param [in] weldId 焊缝ID 默认为0
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingLaserOnOff(int OnOff,int weldId);
+
+	/**
+	 * @brief 激光跟踪开始结束函数
+	 * @param [in] OnOff 0-结束 1-开始
+	 * @param [in] coordId 激光外设工具坐标系编号
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingTrackOnOff(int OnOff, int coordId);
+
+	/**
+	 * @brief 激光寻位-固定方向
+	 * @param [in] direction 0-x+ 1-x- 2-y+ 3-y- 4-z+ 5-z-
+	 * @param [in] vel 速度 单位%
+	 * @param [in] distance 最大寻位距离 单位mm
+	 * @param [in] distance 寻位超时时间 单位ms
+	 * @param [in] posSensorNum 激光标定的工具坐标编号
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingSearchStart_xyz(int direction, int vel, int distance, int timeout, int posSensorNum);
+
+	/**
+	 * @brief 激光寻位-任意方向
+	 * @param [in] directionPoint 寻位输入的点的xyz左边
+	 * @param [in] vel 速度 单位%
+	 * @param [in] distance 最大寻位距离 单位mm
+	 * @param [in] distance 寻位超时时间 单位ms
+	 * @param [in] posSensorNum 激光标定的工具坐标编号
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingSearchStart_point(DescTran directionPoint, int vel, int distance, int timeout, int posSensorNum);
+
+	/**
+	 * @brief 激光寻位结束
+	 * @return 错误码
+	 */
 	errno_t LaserTrackingSearchStop();
+
+	/**
+	 * @brief 激光网络参数配置
+	 * @param [in] ip 激光外设的ip地址
+	 * @param [in] port 激光外设的端口号
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingSensorConfig(std::string ip, int port);
+
+	/**
+	 * @brief 激光外设采样周期配置
+	 * @param [in] period 激光外设采样周期 单位ms
+	 * @return 错误码
+	 */
+	errno_t LaserTrackingSensorSamplePeriod(int period);
+
+	/**
+	 * @brief 激光外设驱动加载
+	 * @param [in] type 激光外设驱动的协议类型 101-睿牛 102-创想 103-全视 104-同舟 105-奥太
+	 * @return 错误码
+	 */
+	errno_t LoadPosSensorDriver(int type);
+
+	/**
+	 * @brief 激光外设驱动卸载
+	 * @return 错误码
+	 */
+	errno_t UnLoadPosSensorDriver();
+
+	/**
+	 * @brief 激光焊缝轨迹记录
+	 * @param [in] status 0-停止记录 1-实时跟踪  2-开始记录
+	 * @param [in] delayTime 延时时间 单位ms
+	 * @return 错误码
+	 */
+	errno_t LaserSensorRecord1(int status, int delayTime);
+
+	/**
+	 * @brief 激光焊缝轨迹复现
+	 * @param [in] delayTime 延时时间 单位ms
+	 * @param [in] speed 速度 单位%
+	 * @return 错误码
+	 */
+	errno_t LaserSensorReplay(int delayTime, double speed);
+
+
+	/**
+	 * @brief 激光跟踪复现
+	 * @return 错误码
+	 */
+	errno_t MoveLTR();
+
+	/**
+	 * @brief 激光焊缝轨迹复现
+	 * @param [in] delayMode 模式 0-延时时间 1-延时距离
+	 * @param [in] delayTime 延时时间 单位ms
+	 * @param [in] delayDisExAxisNum 扩展轴编号
+	 * @param [in] delayDis 延时距离 单位mm
+	 * @param [in] sensitivePara 补偿灵敏系数
+	 * @param [in] trackMode 定点跟踪类型。0-扩展轴异步运动；1-机器人
+	 * @param [in] triggerMode 定点跟踪触发方式。0-跟踪时长；1-IO
+	 * @param [in] runTime 机器人定点跟踪时长(s)
+	 * @param [in] speed 速度 单位%
+	 * @return 错误码
+	 */
+	errno_t LaserSensorRecordandReplay(int delayMode, int delayTime, int delayDisExAxisNum, double delayDis, double sensitivePara, int trackMode, int triggerMode, double runTime, double speed);
+
+	/**
+	 * @brief 运动到焊缝记录的起点
+	 * @param [in] moveType 0-moveJ 1-moveL
+	 * @param [in] ovl 速度 单位%
+	 * @return 错误码
+	 */
+	errno_t MoveToLaserRecordStart(int moveType, double ovl);
+
+	/**
+	 * @brief 运动到焊缝记录的终点
+	 * @param [in] moveType 0-moveJ 1-moveL
+	 * @param [in] ovl 速度 单位%
+	 * @return 错误码
+	 */
+	errno_t MoveToLaserRecordEnd(int moveType, double ovl);
+
+
+	/**
+	 * @brief 运动到激光传感器寻位点
+	 * @param [in] moveFlag 运动类型：0-PTP；1-LIN
+	 * @param [in] ovl 速度缩放因子，0-100
+	 * @param [in] dataFlag 焊缝缓存数据选择：0-执行规划数据；1-执行记录数据
+	 * @param [in] plateType 板材类型：0-波纹板；1-瓦楞板；2-围栏板；3-油桶；4-波纹甲壳钢
+	 * @param [in] trackOffectType 激光传感器偏移类型：0-不偏移；1-基坐标系偏移；2-工具坐标系偏移；3-激光传感器原始数据偏移
+	 * @param [in] offset 偏移量
+	 * @return 错误码
+	 */
+	errno_t MoveToLaserSeamPos(int moveFlag, double ovl, int dataFlag, int plateType, int trackOffectType, DescPose offset);
+
+	/**
+	 * @brief 获取激光传感器寻位点坐标信息
+	 * @param [in] trackOffectType 激光传感器偏移类型：0-不偏移；1-基坐标系偏移；2-工具坐标系偏移；3-激光传感器原始数据偏移
+	 * @param [in] offset 偏移量
+	 * @param [out] jPos 关节位置[°]
+	 * @param [out] descPos 笛卡尔位置[mm]
+	 * @param [out] tool 工具坐标系
+	 * @param [out] user 工件坐标系
+	 * @param [out] exaxis 扩展轴位置[mm]
+	 * @return 错误码
+	 */
+	errno_t GetLaserSeamPos(int trackOffectType, DescPose offset, JointPos& jPos, DescPose& descPos, int& tool, int& user, ExaxisPos& exaxis);
 
 	/**
 	 * @brief 摆动渐变开始
@@ -3448,9 +4271,10 @@ public:
 	 * @param [in] vamx 设定的最大速度，mm/s
 	 * @param [in] amax 设定的最大加速度，mm/s2
 	 * @param [in] jmax 设定的最大加加速度，mm/s3
+	 * @param [in] flag 匀速前瞻开启开关 0-不开启；1-开启
 	 * @return 错误码
 	 */
-	errno_t LoadTrajectoryLA(char name[30], int mode, double errorLim, int type, double precision, double vamx, double amax, double jmax);
+	errno_t LoadTrajectoryLA(char name[30], int mode, double errorLim, int type, double precision, double vamx, double amax, double jmax, int flag = 0);
 
 	/**
 	 * @brief 轨迹复现(轨迹前瞻)
@@ -3720,6 +4544,22 @@ public:
 	 */
 	errno_t SetRobotType(int type);
 
+	/**
+	 * @brief 激光传感器记录点
+	 * @param [in] coordID 激光传感器坐标系
+	 * @param [out] desc 激光传感器识别点笛卡尔位置
+	 * @param [out] joint 激光传感器识别点关节位置
+	 * @param [out] exaxis 激光传感器识别点扩展轴位置
+	 * @return 错误码
+	 */
+	errno_t LaserRecordPoint(int coordID, DescPose& desc, JointPos& joint, ExaxisPos& exaxis);
+
+	/**
+	 * @brief 设置扩展轴与机器人同步运动策略
+	 * @param [in] strategy 策略；0-以机器人为主；1-扩展轴与机器人同步
+	 * @return 错误码
+	 */
+	errno_t SetExAxisRobotPlan(int strategy);
 
 	/**
 	* @brief  设置与机器人通讯重连参数
@@ -3730,7 +4570,1197 @@ public:
 	*/
 	errno_t SetReConnectParam(bool enable, int reconnectTime = 30000, int period = 50);
 
+	/**
+	 * @brief  获取从站板卡参数
+	 * @param  [out] type  0-Ethercat，1-CClink, 3-Ethercat, 4-EIP
+	 * @param  [out] version  协议版本
+	 * @param  [out] connState  0-未连接 1-已连接
+	 * @return  错误码
+	 */
+	errno_t GetFieldBusConfig(uint8_t* type, uint8_t* version, uint8_t* connState);
+	
+	/**
+	 * @brief  写入从站DO
+	 * @param  [in] DOIndex  DO编号
+	 * @param  [in] wirteNum  写入的数量
+	 * @param  [in] status[8] 写入的数值，最多写8个
+	 * @return  错误码
+	 */
+	errno_t FieldBusSlaveWriteDO(uint8_t DOIndex, uint8_t wirteNum, uint8_t status[8]);
+
+	/**
+	 * @brief  写入从站AO
+	 * @param  [in] AOIndex  AO编号
+	 * @param  [in] wirteNum  写入的数量
+	 * @param  [in] status[8] 写入的数值，最多写8个
+	 * @return  错误码
+	 */
+	errno_t FieldBusSlaveWriteAO(uint8_t AOIndex, uint8_t wirteNum, double status[8]);
+
+	/**
+	 * @brief  读取从站DI
+	 * @param  [in] DOIndex  DI编号
+	 * @param  [in] readeNum  读取的数量
+	 * @param  [out] status[8] 读取到的数值，最多读8个
+	 * @return  错误码
+	 */
+	errno_t FieldBusSlaveReadDI(uint8_t DOIndex, uint8_t readNum, uint8_t status[8]);
+
+	/**
+	 * @brief  读取从站AI
+	 * @param  [in] AOIndex  AI编号
+	 * @param  [in] readeNum  读取的数量
+	 * @param  [out] status[8] 读取到的数值，最多读8个
+	 * @return  错误码
+	 */
+	errno_t FieldBusSlaveReadAI(uint8_t AIIndex, uint8_t readNum, double status[8]);
+
+	/**
+	 * @brief 等待扩展DI输入
+	 * @param [in] DIIndex DI编号
+	 * @param [in] status 0-低电平；1-高电平
+	 * @param [in] waitMs 最大等待时间(ms)
+	 * @return 错误码
+	 */
+	errno_t FieldBusSlaveWaitDI(uint8_t DIIndex, bool status, int waitMs);
+
+	/**
+	 * @brief 等待扩展AI输入
+	 * @param [in] AIIndex AI编号
+	 * @param [in] waitType 0-大于；1-小于
+	 * @param [in] value AI值
+	 * @param [in] waitMs 最大等待时间(ms)
+	 * @return 错误码
+	 */
+	errno_t FieldBusSlaveWaitAI(uint8_t AIIndex, uint8_t waitType, double value, int waitMs);
+
+	/**
+	 * @brief 控制阵列式吸盘
+	 * @param [in] slaveID 从站号
+	 * @param [in] len 长度
+	 * @param [in] ctrlValue 控制值
+	 * @return 错误码
+	 */
+	errno_t SetSuckerCtrl(uint8_t slaveID, uint8_t len, uint8_t ctrlValue[20]);
+
+	/**
+	 * @brief 获取阵列式吸盘状态
+	 * @param [in] slaveID 从站号
+	 * @param [out] state 吸附状态 0-释放物体 1-检测到工件吸附成功 2-没有吸附到物体 3-物体脱离
+	 * @param [out] pressValue 当前真空度 单位kpa 
+	 * @param [out] error 吸盘当前的错误码
+	 * @return 错误码
+	 */
+	errno_t GetSuckerState(uint8_t slaveID, uint8_t* state, int* pressValue, int* error);
+
+	/**
+	 * @brief 等待吸盘状态
+	 * @param [in] slaveID 从站号
+	 * @param [in] state 吸附状态 0-释放物体 1-检测到工件吸附成功 2-没有吸附到物体 3-物体脱离
+	 * @param [in] ms 等待最大时间
+	 * @return 错误码
+	 */
+	errno_t WaitSuckerState(uint8_t slaveID, uint8_t state, int ms);
+
+	/**
+	 * @brief 上传Lua文件
+	 * @param [in] filePath 本地lua文件路径名
+	 * @return 错误码
+	 */
+	errno_t OpenLuaUpload(std::string filePath);
+
+	/**
+	 * @brief 下载开放协议Lua文件
+	 * @param [in] fileName 开放协议文件名称“CtrlDev_XXX.lua”
+	 * @param [in] savePath 开放协议保存文件路径
+	 * @return 错误码
+	 */
+	errno_t OpenLuaDownload(std::string fileName, std::string savePath);
+
+	/**
+	 * @brief 删除开放协议Lua文件
+	 * @param [in] fileName 要删除的开放协议lua文件名“CtrlDev_XXX.lua”
+	 * @return 错误码
+	 */
+	errno_t OpenLuaDelete(std::string fileName);
+
+	/**
+	 * @brief 删除所有开放协议Lua文件
+	 * @return 错误码
+	 */
+	errno_t AllOpenLuaDelete();
+
+	/**
+	* @brief 阻抗启停控制
+	* @param [in] status 0：关闭；1-开启
+	* @param [in] workSpace 0-关节空间；1-迪卡尔空间
+	* @param [in] forceThreshold 触发力阈值(N)
+	* @param [in] m 质量参数
+	* @param [in] b 阻尼参数
+	* @param [in] k 刚度参数
+	* @param [in] maxV 最大线速度(mm/s)
+	* @param [in] maxVA 最大线加速度(mm/s2)
+	* @param [in] maxW 最大角速度(°/s)
+	* @param [in] maxWA 最大角加速度(°/s2)
+	* @return 错误码
+	*/
+	errno_t ImpedanceControlStartStop(int status, int workSpace, double forceThreshold[6], double m[6], double b[6], double k[6], double maxV, double maxVA, double maxW, double maxWA);
+
+	/**
+	 * @brief 设置拖动开启前负载力检测
+	 * @param [in] flag 0-关闭；1-开启
+	 * @return 错误码
+	 */
+	errno_t SetTorqueDetectionSwitch(uint8_t flag);
+
+	/**
+	* @brief 根据编号获取工具坐标系
+	* @param [in] id 工具坐标系编号
+	* @param [out] coord 坐标系数值
+	* @param [out] type 工具类型 0-工具；1-传感器
+	* @param [out] install 安装位置 0-机器人末端；1-机器人外部
+	* @param [out] toolID 工具ID 
+	* @param [out] loadNo 负载编号
+	* @return 错误码
+	*/
+	errno_t GetToolCoordWithID(int id, DescPose& coord, int& type, int& install, int& toolID, int& loadNo);
+
+	/**
+	* @brief 根据编号获取工件坐标系
+	* @param [in] id 工件坐标系编号
+	* @param [out] coord 坐标系数值
+	* @param [out] refFrame 参考坐标系
+	* @return 错误码
+	*/
+	errno_t GetWObjCoordWithID(int id, DescPose& coord, int& refFrame);
+
+	/**
+	* @brief 根据编号获取外部工具坐标系
+	* @param [in] id 外部工具坐标系编号，20-39对应外部工具坐标系0-19
+	* @param [out] coord 机器人外部固定工具TCP位姿
+	* @param [out] tcoord 机器人末端安装工件坐标系位姿
+	* @return 错误码
+	*/
+	errno_t GetExToolCoordWithID(int id, DescPose& coord, DescPose& tcoord);
+
+	/**
+	* @brief 根据编号获取扩展轴坐标系
+	* @param [in] id 外部工具坐标系编号
+	* @param [out] coord 坐标系数值
+	* @param [out] axisCoordNum 扩展轴号；bit0-bit3对应扩展轴1-扩展轴4；如axisCoordNum值为3,对应应用扩展轴[1，2]
+	* @param [out] calibFlag 标定标志；0-未标定；1-已标定
+	* @return 错误码
+	*/
+	errno_t GetExAxisCoordWithID(int id, DescPose& coord, int& axisCoordNum, int& calibFlag);
+
+	/**
+	* @brief 根据编号获取负载质量及质心
+	* @param [in] id 负载编号
+	* @param [out] weight 负载质量
+	* @param [out] cog 负载质心
+	* @return 错误码
+	*/
+	errno_t GetTargetPayloadWithID(int id, double& weight, DescTran& cog);
+
+	/**
+	* @brief 获取当前工具坐标系
+	* @param [out] coord 坐标系数值
+	* @return 错误码
+	*/
+	errno_t GetCurToolCoord(DescPose& coord);
+
+	/**
+	* @brief 获取当前工件坐标系
+	* @param [out] coord 坐标系数值
+	* @return 错误码
+	*/
+	errno_t GetCurWObjCoord(DescPose& coord);
+
+	/**
+	* @brief 获取当前外部工具坐标系
+	* @param [out] coord 坐标系数值
+	* @return 错误码
+	*/
+	errno_t GetCurExToolCoord(DescPose& coord);
+
+	/**
+	* @brief 获取当前扩展轴坐标系
+	* @param [out] coord 坐标系数值
+	* @return 错误码
+	*/
+	errno_t GetCurExAxisCoord(DescPose& coord);
+
+	/**
+	 * @brief 机器人操作系统升级(LA控制箱)
+	 * @param [in] filePath 操作系统升级包全路径
+	 * @return  错误码
+	 */
+	errno_t KernelUpgrade(std::string filePath);
+
+	/**
+	 * @brief 获取机器人操作系统升级结果(LA控制箱)
+	 * @param [out] result 升级结果：0:成功；-1:失败
+	 * @return  错误码
+	 */
+	errno_t GetKernelUpgradeResult(int& result);
+
+	/**
+	 * @brief 设置自定义摆动参数
+	 * @param [in] id 自定义摆动编号：0-2
+	 * @param [in] pointNum 摆动点位个数 0-10
+	 * @param [in] point 移动端点数据x,y,z
+	 * @param [in] stayTime 摆动停留时间ms
+	 * @param [in] frequency 摆动频率 Hz
+	 * @param [in] incStayType 等待模式：0-周期不包含等待时间；1-周期包含等待时间
+	 * @param [in] stationary 摆动位置等待：0-等待时间内继续运动；1-等待时间内位置静止
+	 * @return  错误码
+	 */
+	errno_t CustomWeaveSetPara(int id, int pointNum, DescTran point[10], double stayTime[10], double frequency, int incStayType, int stationary);
+
+	/**
+	 * @brief 获取自定义摆动参数
+	 * @param [in] id 自定义摆动编号：0-2
+	 * @param [out] pointNum 摆动点位个数 0-10
+	 * @param [out] point 移动端点数据x,y,z
+	 * @param [out] stayTime 摆动停留时间ms
+	 * @param [out] frequency 摆动频率 Hz
+	 * @param [out] incStayType 等待模式：0-周期不包含等待时间；1-周期包含等待时间
+	 * @param [out] stationary 摆动位置等待：0-等待时间内继续运动；1-等待时间内位置静止
+	 * @return  错误码
+	 */
+	errno_t CustomWeaveGetPara(int id, int& pointNum, DescTran point[10], double stayTime[10], double& frequency, int& incStayType, int& stationary);
+
+	/**
+	 * @brief 关节扭矩传感器灵敏度标定功能开启
+	 * @param [in] status 0-关闭；1-开启
+	 * @return  错误码
+	 */
+	errno_t JointSensitivityEnable(int status);
+
+	/**
+	 * @brief 获取关节扭矩传感器灵敏度标定结果
+	 * @param [out] calibResult j1~j6关节灵敏度[0-1]
+	 * @param [out] linearityn j1~j6关节线性度[0-1]
+	 * @return 错误码
+	 */
+	errno_t JointSensitivityCalibration(double calibResult[6], double linearity[6]);
+
+	/**
+	 * @brief 关节扭矩传感器灵敏度数据采集
+	 * @return 错误码
+	 */
+	errno_t JointSensitivityCollect();
+
 	errno_t Sleep(int ms);
+
+	/**
+	 * @brief 清空运动指令队列
+	 * @return 错误码
+	 */
+	errno_t MotionQueueClear();
+
+	/**
+	 * @brief 获取机器人8个从站端口错误帧数
+	 * @param [out] inRecvErr 输入接收错误帧数 
+	 * @param [out] inCRCErr 输入CRC错误帧数 
+	 * @param [out] inTransmitErr 输入转发错误帧数 
+	 * @param [out] inLinkErr 输入链接错误帧数 
+	 * @param [out] outRecvErr 输出接收错误帧数
+	 * @param [out] outCRCErr 输出CRC错误帧数
+	 * @param [out] outTransmitErr 输出转发错误帧数
+	 * @param [out] outLinkErr 输出链接错误帧数
+	 * @return 错误码
+	 */
+	errno_t GetSlavePortErrCounter(int inRecvErr[8], int inCRCErr[8], int inTransmitErr[8], int inLinkErr[8],
+								   int outRecvErr[8], int outCRCErr[8], int outTransmitErr[8], int outLinkErr[8]);
+
+	/**
+	 * @brief 从站端口错误帧清零
+	 * @param [in] slaveID 从站编号0~7
+	 * @return 错误码
+	 */
+	errno_t SlavePortErrCounterClear(int slaveID);
+
+	/**
+	 * @brief 设置各轴速度前馈系数
+	 * @param [in] radio 各轴速度前馈系数
+	 * @return 错误码
+	 */
+	errno_t SetVelFeedForwardRatio(double radio[6]);
+
+	/**
+	 * @brief 获取各轴速度前馈系数
+	 * @param [out] radio 各轴速度前馈系数
+	 * @return 错误码
+	 */
+	errno_t GetVelFeedForwardRatio(double radio[6]);
+
+	/**
+	 * @brief 机器人MCU日志生成
+	 * @return 错误码
+	 */
+	errno_t RobotMCULogCollect();
+
+	/**
+	 * @brief 移动到相贯线起始点
+	 * @param [in] mainPoint 主管6个示教点的笛卡尔位姿
+	 * @param [in] piecePoint 辅管6个示教点的笛卡尔位姿
+	 * @param [in] tool 工具坐标系编号
+	 * @param [in] wobj 工件坐标系编号
+	 * @param [in] vel 速度百分比
+	 * @param [in] acc 加速度百分比
+	 * @param [in] ovl 速度缩放因子
+	 * @param [in] oacc 加速度缩放因子
+	 * @param [in] moveType 运动类型; 0-PTP；1-LIN
+	 * @return 错误码
+	 */
+	errno_t MoveToIntersectLineStart(DescPose mainPoint[6], DescPose piecePoint[6], int tool, int wobj, double vel, double acc, double ovl, double oacc, int moveType);
+
+	/**
+	 * @brief 移动到相贯线起始点
+	 * @param [in] mainPoint 主管6个示教点的笛卡尔位姿
+	 * @param [in] mainExaxisPos 主管6个示教点扩展轴位置
+	 * @param [in] piecePoint 辅管6个示教点的笛卡尔位姿
+	 * @param [in] pieceExaxisPos 拼接管6个示教点扩展轴位置
+	 * @param [in] extAxisFlag 是否启用扩展轴；0-不启用；1-启用
+	 * @param [in] exaxisPos 起点扩展轴位置
+	 * @param [in] tool 工具坐标系编号
+	 * @param [in] wobj 工件坐标系编号
+	 * @param [in] vel 速度百分比
+	 * @param [in] acc 加速度百分比
+	 * @param [in] ovl 速度缩放因子
+	 * @param [in] oacc 加速度缩放因子
+	 * @param [in] moveType 运动类型; 0-PTP；1-LIN
+	 * @param [in] moveDirection 运动方向；0-顺时针；1-逆时针
+	 * @param [in] offset 偏移量
+	 * @return 错误码
+	 */
+	errno_t MoveToIntersectLineStart(DescPose mainPoint[6], ExaxisPos mainExaxisPos[6], DescPose piecePoint[6], ExaxisPos pieceExaxisPos[6], int extAxisFlag, ExaxisPos exaxisPos, int tool, int wobj, double vel, double acc, double ovl, double oacc, int moveType, int moveDirection, DescPose offset);
+
+	/**
+	 * @brief 相贯线运动
+	 * @param [in] mainPoint 主管6个示教点的笛卡尔位姿
+	 * @param [in] piecePoint 辅管6个示教点的笛卡尔位姿
+	 * @param [in] tool 工具坐标系编号
+	 * @param [in] wobj 工件坐标系编号
+	 * @param [in] vel 速度百分比
+	 * @param [in] acc 加速度百分比
+	 * @param [in] ovl 速度缩放因子
+	 * @param [in] oacc 加速度缩放因子
+	 * @param [in] moveDirection 运动方向; 0-顺时针；1-逆时针
+	 * @return 错误码
+	 */
+	errno_t MoveIntersectLine(DescPose mainPoint[6], DescPose piecePoint[6], int tool, int wobj, double vel, double acc, double ovl, double oacc, int moveDirection);
+
+	/**
+	 * @brief 相贯线运动
+	 * @param [in] mainPoint 主管6个示教点的笛卡尔位姿
+	 * @param [in] mainExaxisPos 主管6个示教点扩展轴位置
+	 * @param [in] piecePoint 辅管6个示教点的笛卡尔位姿
+	 * @param [in] pieceExaxisPos 拼接管6个示教点扩展轴位置
+	 * @param [in] extAxisFlag 是否启用扩展轴；0-不启用；1-启用
+	 * @param [in] exaxisPos 起点扩展轴位置
+	 * @param [in] tool 工具坐标系编号
+	 * @param [in] wobj 工件坐标系编号
+	 * @param [in] vel 速度百分比
+	 * @param [in] acc 加速度百分比
+	 * @param [in] ovl 速度缩放因子
+	 * @param [in] oacc 加速度缩放因子
+	 * @param [in] moveDirection 运动方向; 0-顺时针；1-逆时针
+	 * @param [in] offset 偏移量
+	 * @return 错误码
+	 */
+	errno_t MoveIntersectLine(DescPose mainPoint[6], ExaxisPos mainExaxisPos[6], DescPose piecePoint[6], ExaxisPos pieceExaxisPos[6], int extAxisFlag, ExaxisPos exaxisPos[4], int tool, int wobj, double vel, double acc, double ovl, double oacc, int moveDirection, DescPose offset);
+	/**
+	 * @brief 获取关节扭矩传感器迟滞误差
+	 * @param [out] hysteresisError j1~j6关节迟滞误差
+	 * @return 错误码
+	 */
+	errno_t JointHysteresisError(double hysteresisError[6]);
+
+	/**
+	 * @brief 获取关节扭矩传感器重复精度
+	 * @param [out] repeatability j1~j6关节扭矩传感器重复精度
+	 * @return 错误码
+	 */
+	errno_t JointRepeatability(double repeatability[6]);
+
+	/**
+	 * @brief 设置关节力传感器参数
+	 * @param [in] M J1-J6质量系数[0.001 ~ 10]
+	 * @param [in] B J1-J6阻尼系数[0.001 ~ 10]
+	 * @param [in] K J1-J6刚度系数[0.001 ~ 10]
+	 * @param [in] threshold 力控制阈值，Nm
+	 * @param [in] sensitivity 灵敏度,Nm/V,[0 ~ 10]
+	 * @param [in] setZeroFlag 功能开启标志位；0-关闭；1-开启；2-位置1记录零点；3-位置2记录零点
+	 * @return 错误码
+	 */
+	errno_t SetAdmittanceParams(double M[6], double B[6], double K[6], double threshold[6], double sensitivity[6], int setZeroFlag);
+
+	/**
+	 * @brief 开启力矩补偿功能及补偿系数
+	 * @param [in] status 开关，0-关闭；1-开启
+	 * @param [in] torqueCoeff J1-J6力矩补偿系数[0-1]
+	 * @return 错误码
+	 */
+	errno_t SetCoderCompenParams(int status, double torqueCoeff[6]);
+
+	/**
+	 * @brief 光电传感器TCP标定-计算工具RPY
+	 * @param [in] Btool 机器人笛卡尔位置
+	 * @param [in] Etool 当前工具坐标系数值
+	 * @param [in] senser 当前传感器坐标系数值(暂未开放)
+	 * @param [in] radius 圆周运动半径mm(暂未开放)
+	 * @param [in] dz 沿基座标系z轴负方向运动距离；当dz = 10000时，函数直接返回工具RPY
+	 * @param [out] TCPRPY 工具RPY数值
+	 * @return 错误码
+	 */
+	errno_t TCPComputeRPY(DescPose Btool, DescPose Etool, DescPose sensor, double radius, double dz, Rpy& TCPRPY);
+
+	/**
+	 * @brief 光电传感器TCP标定-计算工具XYZ
+	 * @param [in] select 0-计算工具TCP；1-计算传感器原点；2-计算传感器姿态；3-直接返回工具TCP；4-记录当前工件坐标系和工具坐标系
+	 * @param [in] originDirection 0-X方向；1-Y方向；2-Z方向
+	 * @param [in] pos1 机器人笛卡尔位置1
+	 * @param [in] pos2 机器人笛卡尔位置2
+	 * @param [in] pos3 机器人笛卡尔位置3
+	 * @param [in] pos4 机器人笛卡尔位置4
+	 * @param [out] TCP 工具XYZ数值
+	 * @return 错误码
+	 */
+	errno_t TCPComputeXYZ(int select, double originDirection, DescTran pos1, DescTran pos2, DescTran pos3, DescTran pos4, DescTran& TCP);
+
+	/**
+	 * @brief 光电传感器TCP标定-开始记录末端法兰中心位置
+	 * @return 错误码
+	 */
+	errno_t TCPRecordFlangePosStart();
+
+	/**
+	 * @brief 光电传感器TCP标定-停止记录末端法兰中心位置
+	 * @return 错误码
+	 */
+	errno_t TCPRecordFlangePosEnd();
+
+	/**
+	 * @brief 光电传感器TCP标定-获取末端工具中心点位置
+	 * @param [out] TCP 工具中心点位置(x,y,z)
+	 * @return 错误码
+	 */
+	errno_t TCPGetRecordFlangePos(DescTran& TCP);
+
+	/**
+	 * @brief 光电传感器TCP标定
+	 * @param [in] luaPath 自动标定lua程序路径：QX版本机器人-"/fruser/FR_CalibrateTheToolTcp.lua";LA版本机器人-"/usr/local/etc/controller/lua/FR_CalibrateTheToolTcp.lua"
+	 * @param [in] offsetX 示教点偏移(x,y,z)mm
+	 * @param [out] TCP 标定后的工具坐标系(x,y,z,rx,ry,rz)
+	 * @return 错误码
+	 */
+	errno_t PhotoelectricSensorTCPCalibration(std::string luaPath, DescTran offset, DescPose& TCP);
+
+	/**
+	 * @brief 原地空运动
+	 * @return 错误码
+	 */
+	errno_t MoveStationary();
+
+	/**
+	 * @brief 等待原地空运动完成
+	 * @return 错误码
+	 */
+	errno_t WaitStationaryMotionDone();
+
+	/**
+	 * @brief 获取lua程序错误行号和错误码
+	 * @param [out] errLinNum lua程序执行错误行号
+	 * @param [out] luaErrCode lua程序执行错误码
+	 * @return 错误码
+	 */
+	errno_t GetProgramRunErrCode(int& errLinNum, int& luaErrCode);
+
+	/**
+	* @brief 开启末端通用透传功能
+	* @param [in] 使能，0-关闭，1-开启
+	* @return  错误码
+	*/
+	errno_t SetAxleGenComEnable(int mode);
+
+	/**
+	* @brief 按长度获取周期数据
+	* @param [in] len，返回的长度
+	* @return  错误码
+	*/
+	errno_t GetAxleGenComCycleData(int len, int cycleData[130]);
+
+	/**
+	* @brief 末端发送非周期数据并等待应答
+	* @param [in] len_snd 发送的长度
+	* @param [in] sndBuff 发送数据
+	* @param [in] len_rcv 选择接受的长度
+	* @param [out] rcvBuff 应答的数据
+	* @return  错误码
+	*/
+	errno_t SndRcvAxleGenComCmdData(int lenSnd, int sndBuff[130], int lenRcv, int rcvData[130]);
+
+	/**
+	* @brief 设置端口通讯断开时停止机器人运行
+	* @param [in] pordID 端口编号 0-8080；1-8083；2-20002；3-20004
+	* @param [in] enable 0-关闭；1-开启
+	* @param [in] confirmTime 通讯中断确认时长(ms)[0-5000]
+	* @return  错误码
+	*/
+	errno_t SetRobotStopOnComDisc(int pordID, bool enable, int confirmTime);
+
+	/**
+	* @brief 获取端口通讯断开时停止机器人运行参数
+	* @param [in] pordID 端口编号 0-8080；1-8083；2-20002；3-20004
+	* @param [out] enable 0-关闭；1-开启
+	* @param [out] confirmTime 通讯中断确认时长(ms)[0-5000]
+	* @return  错误码
+	*/
+	errno_t GetRobotStopOnComDisc(int pordID, bool &enable, int &confirmTime);
+
+	/**
+	 * @brief UDP扩展轴定位完成时间设置
+	 * @param [in] time 定位完成时间[ms]
+	 * @return 错误码
+	 */
+	errno_t SetExAxisCmdDoneTime(double time);
+
+	/**
+	 * @brief UDP发送一帧指令
+	 * @param [in] frame 发送数据帧字符串如：/f/bIII20III303III7IIIMode(0)III/b/f
+	 * @return 错误码
+	 */
+	errno_t SendUDPFrame(std::string frame);
+
+	/**
+	 * @brief 设置SDK通过UDP发送指令的执行结果回调函数
+	 * @param [in] CallBack 回调函数；comType-指令结果通讯回复类型0-TCP，1-UDP；count-指令回复帧计数；cmdID-指令编号；contentLen-数据长度；content-数据内容
+	 * @return 错误码
+	 */
+	errno_t SetCmdRpyCallback(void (*CallBack)(int comType, int count, int cmdID, int contentLen, std::string content));
+
+	/**
+	 * @brief 设置安全速度参数
+	 * @param [in] enable 0-关；1-手动模式启用；2-所有模式启用
+	 * @param [in] maxTCPVel 限制最大TCP速度;[0-1000]mm/s
+	 * @param [in] strategy 超速后策略；0-停止报警；1-自动限速；2-停止报警并去使能
+	 * @param [in] maxJointVel 6个关节最大速度(°/s) 默认为45°/s
+	 * @return 错误码
+	 */
+	errno_t SetVelReducePara(int enable, double maxTCPVel, int strategy, std::vector<double> maxJointVel = {45.0, 45.0, 45.0, 45.0, 45.0, 45.0});
+
+	/**
+	 * @brief 定点摆动开始
+	 * @param [in] weaveNum 摆动编号[0-7]
+	 * @param [in] mode 0-工具坐标系；1-参考点
+	 * @param [in] refPoint 参考点笛卡尔坐标[x,y,z,a,b,c]
+	 * @param [in] weaveTime 摆动时间[s]
+	 * @return 错误码
+	 */
+	errno_t OriginPointWeaveStart(int weaveNum, int mode, DescPose refPoint, double weaveTime);
+
+	/**
+	 * @brief 定点摆动结束
+	 * @return 错误码
+	 */
+	errno_t OriginPointWeaveEnd();
+
+	/**
+	 * @brief 设置用户自定义机器人末端灯色
+	 * @param [in] r 末端红灯控制；0-灭；1-亮
+	 * @param [in] g 末端绿灯控制；0-灭；1-亮
+	 * @param [in] b 末端蓝灯控制；0-灭；1-亮
+	 * @return 错误码
+	 */
+	errno_t SetUserLEDColor(bool r, bool g, bool b);
+
+	/**
+	 * @brief 配置机器人CNDE状态反馈
+	 * @param [in] states 可配置状态列表
+	 * @param [in] period 状态反馈周期
+	 * @return 错误码
+	 */
+	errno_t SetRobotRealtimeStateConfig(std::vector<RobotState> states, int period);
+
+	/**
+	 * @brief CNDE状态配置添加一个机器人状态
+	 * @param [in] state 可配置状态
+	 * @return 错误码
+	 */
+	errno_t AddRobotRealtimeState(RobotState state);
+
+	/**
+	 * @brief CNDE状态配置删除一个机器人状态
+	 * @param [in] state 可配置状态
+	 * @return 错误码
+	 */
+	errno_t DeleteRobotRealtimeState(RobotState state);
+
+
+	/**
+	 * @brief 设置CNDE状态反馈周期
+	 * @param [in] period 可配置状态反馈周期 4-1000ms
+	 * @return 错误码
+	 */
+	errno_t SetRobotRealtimeStatePeriod(int period);
+
+
+	/**
+	 * @brief 获取当前CNDE状态反馈所有状态集合和周期
+	 * @param [out] states 可配置状态列表
+	 * @param [out] period 可配置状态反馈周期
+	 * @return 错误码
+	 */
+	errno_t GetRobotRealtimeStateConfig(std::vector<RobotState>& states, int& period);
+
+	/**
+	 * @brief  关节空间速度伺服模式运动
+	 * @param  [in] joint_pos  6个目标关节速度,单位deg/s
+	 * @param  [in] axisPos  4个外部轴速度,单位deg/s
+	 * @param  [in] acc  加速度百分比，范围[0~100],暂不开放，默认为0
+	 * @param  [in] vel  速度百分比，范围[0~100]，暂不开放，默认为0
+	 * @param  [in] cmdT  指令下发周期，单位s，建议范围[0.001~0.0016]
+	 * @param  [in] filterT 滤波时间，单位s，暂不开放，默认为0
+	 * @param  [in] gain  目标位置的比例放大器，暂不开放，默认为0
+	 * @param  [in] id servoJ指令ID,默认为0
+	 * @param[in] comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	 * @return  错误码
+	 */
+	errno_t ServoJV(double jointVel[6], double exisVel[4], float acc, float vel, float cmdT, float filterT, float gain, int id = 0, int comType = 0);
+
+	/**
+	 * @brief 关节MIT控制开始
+	 * @param [in]  comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	 * @return  错误码
+	 */
+	errno_t ServoMITStart(int comType = 0);
+
+	/**
+	 * @brief 关节MIT控制结束
+	 * @param [in]  comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	 * @return  错误码
+	 */
+	errno_t ServoMITEnd(int comType = 0);
+
+	/**
+	* @brief 关节MIT控制
+	* @param [in] posGain j1~j6关节位置增益
+	* @param [in] desPos j1~j6关节期望位置 单位:deg
+	* @param [in] velGain j1~j6关节速度增益
+	* @param [in] desVel j1~j6关节期望速度 单位:deg/s
+	* @param [in] torque_ff j1~j6前馈力矩 单位:Nm
+	* @param [in] interval 指令周期，单位s，范围[0.001~0.008]
+	* @param [in]  comType 指令下发类型；0-xmlrpc；1-UDP(对应机器人20007端口)
+	* @return 错误码
+	*/
+	errno_t ServoMIT(double posGain[6], double desPos[6], double velGain[6], double desVel[6], double torque_ff[6], double interval, int comType = 0);
+
+	/**
+	 * @brief 写入激光焊机10个工艺组中某一个的配置参数并配置给焊机
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[in] num 需要设置的组号（1~10）
+	 * @param[in] scanSpeed 扫描速度
+	 * @param[in] scanWidth 扫描宽度
+	 * @param[in] peakPower 峰值功率
+	 * @param[in] dutyCycle 占空比
+	 * @param[in] freq 频率
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingParam(int io_type, int num, int scanSpeed, int scanWidth,
+		int peakPower, int dutyCycle, int freq);
+
+	/**
+	 * @brief 设置激光焊接开始停止
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[in] status 控制字 0-收光 1-出光
+	 * @param[in] max_waittime 最大等待时间，单位毫秒，默认10000
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingStartEnd(int io_type, int status, int max_waittime = 10000);
+
+	/**
+	 * @brief 激光焊机使能去使能
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[in] status 0-去使能 1-使能
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingEnable(int io_type, int status);
+
+	/**
+	 * @brief 激光焊机故障复位
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[in] status 控制字 0-无效 1-故障复位
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t ResetLaserWeldingErr(int io_type, int status);
+
+	/**
+	 * @brief 获取激光焊机运行状态
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[out] status 控制字 0-停机 1-运行
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t GetLaserWeldingRunningState(int io_type, int& status);
+
+	/**
+	 * @brief 获取激光焊机故障状态
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[out] status 0-无故障 1-存在故障
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t GetLaserWeldingErrState(int io_type, int& status);
+
+	/**
+	 * @brief 获取激光焊机10个工艺组中某一个的配置参数
+	 * @param[in] num 需要设置的组号（1~10）
+	 * @param[out] scanSpeed 扫描速度
+	 * @param[out] scanWidth 扫描宽度
+	 * @param[out] peakPower 峰值功率
+	 * @param[out] dutyCycle 占空比
+	 * @param[out] freq 频率
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t GetLaserWeldingParamTarget(int num, int& scanSpeed, int& scanWidth, int& peakPower, int& dutyCycle, int& freq);
+
+	/**
+	 * @brief 获取当前激光焊机生效的配置参数
+	 * @param[in] io_type 通信类型 0-IO 1-UDP
+	 * @param[out] scanSpeed 扫描速度
+	 * @param[out] scanWidth 扫描宽度
+	 * @param[out] peakPower 峰值功率
+	 * @param[out] dutyCycle 占空比
+	 * @param[out] freq 频率
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t GetLaserWeldingParamActual(int io_type, int& scanSpeed, int& scanWidth, int& peakPower, int& dutyCycle, int& freq);
+
+	/**
+	 * @brief 配置激光焊机扩展IO使能DO端口
+	 * @param[in] ctrlModeDONum 激光焊机使能的扩展DO端口号
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingEnableExtDoNum(int ctrlModeDONum);
+
+	/**
+	 * @brief 配置激光焊机扩展IO启动DO端口
+	 * @param[in] ctrlModeDONum 激光焊机启动（出光收光）的扩展DO端口号
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingStartExtDoNum(int ctrlModeDONum);
+
+	/**
+	 * @brief 配置激光焊机扩展IO故障复位DO端口
+	 * @param[in] ctrlModeDONum 激光焊机故障复位的扩展DO端口号
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingErrResetExtDoNum(int ctrlModeDONum);
+
+	/**
+	 * @brief 配置激光焊机扩展IO运行状态（出光状态）DI端口
+	 * @param[in] diNum 配置激光焊机运行状态（出光状态）扩展DI端口
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingRunningStateExtDiNum(int diNum);
+
+	/**
+	 * @brief 配置激光焊机扩展IO故障状态DI端口
+	 * @param[in] diNum 配置激光焊机故障状态扩展DI端口
+	 * @return 错误码，0表示成功，非0表示失败
+	 */
+	errno_t SetLaserWeldingErrStateExtDiNum(int diNum);
+
+	/**
+	 * @brief  控制灵巧手运动
+	 * @param  [in] idstart  起始从站号
+	 * @param  [in] slaveNum  数量
+	 * @param  [in] pos  位置数组，长度16，范围(-360~360)
+	 * @param  [in] speed  速度百分比数组，长度16，范围[0~100]
+	 * @param  [in] force  力矩百分比数组，长度16，范围[0~100]
+	 * @param  [in] max_time  最大等待时间，范围[0~30000]，单位ms
+	 * @return  错误码，成功返回0
+	 */
+	errno_t SetDexterousHandsMove(int idstart, int slaveNum, double pos[16], int speed[16], int force[16], int max_time);
+
+	/**
+	 * @brief  控制灵巧手复位激活
+	 * @param  [in] id  从站号
+	 * @param  [in] act  0-复位 1-激活
+	 * @return  错误码，成功返回0
+	 */
+	errno_t SetDexterousHandsAct(int id, int act);
+
+	/**
+	 * @brief  清除灵巧手错误
+	 * @return  错误码，成功返回0
+	 */
+	errno_t ClearDexterousHandsError();
+
+	/**
+	 * @brief 设置启用灵巧手动作控制功能
+	 * @param [in] id 灵巧手设备编号
+	 * @param [in] func 0-夹持触发、1-夹爪初始化、2-位置设置、3-速度设置、4-力矩设置、6-读夹爪状态、
+					7-读初始化状态、8-读故障码、9-读位置、10-读速度、11-读力矩、12-旋转圈数设置、13-旋转速度设置、
+					14-旋转力矩设置、15-读旋转夹爪状态、16-读旋转初始化状态、17-读旋转圈数、18-读旋转速度、
+					19-读旋转力矩、20-多轴同步运动设置、21-故障清除指令、22-单轴运行状态、23-所有轴运行状态
+	 * @return  错误码
+	 */
+	errno_t SetDexterousHandsFunc(int id, int func[32]);
+
+	/**
+	 * @brief 获取启用灵巧手动作控制功能
+	 * @param [in] id 灵巧手设备编号
+	 * @param [out] func 0-夹持触发、1-夹爪初始化、2-位置设置、3-速度设置、4-力矩设置、6-读夹爪状态、
+					7-读初始化状态、8-读故障码、9-读位置、10-读速度、11-读力矩、12-旋转圈数设置、13-旋转速度设置、
+					14-旋转力矩设置、15-读旋转夹爪状态、16-读旋转初始化状态、17-读旋转圈数、18-读旋转速度、
+					19-读旋转力矩、20-多轴同步运动设置、21-故障清除指令、22-单轴运行状态、23-所有轴运行状态
+	 * @return  错误码
+	 */
+	errno_t GetDexterousHandsFunc(int id, int func[32]);
+
+	/**
+	 * @brief 工件坐标系点位转换开始
+	 * @param [in] workpieceID 工件号[0-14]
+	 * @return 错误码，成功返回0
+	 */
+	errno_t WorkPieceTrsfStart(int workpieceID);
+
+	/**
+	 * @brief 工件坐标系点位转换结束
+	 * @return 错误码，成功返回0
+	 */
+	errno_t WorkPieceTrsfEnd();
+
+	/**
+	 * @brief 获取安全配置参数校验和
+	 * @param [out] status 校验状态，0-有效，1-校验中，2-校验失败
+	 * @param [out] checksum 校验和 8位16进制
+	 * @return  错误码
+	 */
+	errno_t GetSafetyParamsCheckSum(int& status, uint32_t& checksum);
+
+	/**
+	* @brief 安全操作密码校验
+	* @param [in] status 校验，0-开启，1-关闭
+	* @param [in] password 密码
+	* @return 错误码
+	*/
+	errno_t SafetyOPPasswordCheck(int status, std::string password);
+
+	/**
+	 * @brief 等待夹爪运动状态
+	 * @param [in] status 0-运动未完成，1-运动完成未检测到物体，2-运动完成检测到物体，3-运动完成检测到物体掉落
+	 * @param [in] timeout 超时时间（ms） -1永久等待
+	 * @param [in] strategy 0-停止报错，1-继续运行
+	 * @param [in] type 0-平行夹爪，1-旋转夹爪
+	 * @return 错误码
+	 */
+	errno_t GripperWaitMotionDone(int status, int timeout, int strategy, int type);
+
+	/**
+	 * @brief 安全双通道CI功能配置
+	 * @param [in] ID 双通道ID; [0-3]
+	 * @param [in] config 功能配置; 0-无配置; 201-外部急停输入信号1; 202-外部急停输入信号2; 203-一级缩减模式; 204-二级缩减模式; 205-三级缩减模式;
+								   206-常规停止; 207-安全墙1; 208-安全墙2; 209-安全墙3; 210-安全墙4; 211-安全墙5; 212-安全墙6; 213-安全墙7;
+								   214-安全墙8; 215-安全停止重置;
+	 * @return 错误码
+	 */
+	errno_t SetSafetyDIConfig(int ID, int config);
+
+	/**
+	 * @brief 安全双通道CO功能配置
+	 * @param [in] ID 双通道ID; [0-3]
+	 * @param [in] config 功能配置; 0-无配置; 201-急停输出信号1; 202-急停输出信号2; 203-安全状态输出; 204-保护性停止状态输出; 205-机器人运动中;
+								   206-机器人缩减模式; 207-机器人非缩减模式;
+	 * @return 错误码
+	 */
+	errno_t SetSafetyDOConfig(int ID, int config);
+
+	/**
+	 * @brief 切换手动高速模式
+	 * @param [in] state 0-退出手动高速；1-进入手动高速
+	 * @return 错误码
+	 */
+	errno_t HiSpeedManualSwitch(int state);
+
+
+	/**
+	* @brief 获取当前上位机系统时间并发送给机器人，同步系统时间（由于QNX系统限制，同步精度为分钟级）
+	* @return 错误码
+	*/
+	errno_t SetRobotTime();
+
+	/**
+	 * @brief 设置TLS加密证书路径
+	 * @param [in] certPath  证书路径；为空时默认为可执行文件所在目录下的证书；证书名称：ca.crt;client.crt;client.key
+	 * @return 错误码
+	 */
+	errno_t MtlsLink(std::string certPath = "");
+
+	/**
+	* @brief 通过 TCP 8080 发送自定义指令帧（mTLS 模式下自动经加密通道）
+	* @param [in] frame 完整指令帧，如 "/f/bIII52III236III7IIIMode(0)III/b/f"
+	* @return 错误码
+	*/
+	errno_t SendTCPFrame(std::string frame);
+
+	/**
+	* @brief 即时设置物理速度
+	* @param [in] speed 物理速度值, mm/s
+	* @return 错误码
+	*/
+	errno_t SetPhySpeedInstant(double speed);
+
+	/**
+	* @brief 获取机器人指令协议服务端TLS加密使能状态
+	* @param [out] enable 0-未使能；1-使能
+	* @return 错误码
+	*/
+	errno_t GetTLSEnableState(bool& enable);
+
+	/**
+	* @brief 数据备份包上传升级
+	* @param [in] filePath 上传数据备份包文件路径；D://zUP/fr_user_data.tar.gz
+	* @param [in] isSafetyParamUpgrade 是否升级安全配置参数
+	* @param [in] pwd 安全密码
+	* @return 错误码
+	*/
+	errno_t DataPackageUpgrade(std::string filePath, bool isSafetyParamUpgrade = false, std::string pwd = "");
+
+	/**
+	* @brief 获取数据备份包升级进度百分比
+	* @param [out] progress 升级进度百分比[0-100], -1:升级失败
+	* @return 错误码
+	*/
+	errno_t GetDataPackageUpgradeProgress(int& progress);
+
+	/**
+	* @brief 获取关节全参数升级进度百分比
+	* @param [out] progress 升级进度百分比[0-100], -1:升级失败
+	* @return 错误码
+	*/
+	errno_t GetJointAllParamUpgradeProgress(int& progress);
+
+	/**
+	 * @brief 获取机器人DH补偿模型
+	 * @param [out] mode 0-DH1.0；1-DH2.0
+	 * @return 错误码
+	 */
+	errno_t GetDHCompenMode(int& mode);
+
+	/**
+	 * @brief 获取机器人DH2.0参数
+	 * @param [out] d 连杆偏距(mm)
+	 * @param [out] a 连杆长度(mm)
+	 * @param [out] alpha 连杆扭角(°)
+	 * @param [out] beta 连杆偏角(°)
+	 * @param [out] theta 关节零位(°)
+	 * @return 错误码
+	 */
+	errno_t GetDHAllParam(double d[6], double a[6], double alpha[6], double beta[6], double theta[6]);
+
+	/**
+	* @brief 设置焊接类型
+	* @param [in] type 0-电弧焊；1-激光焊
+	* @return 错误码
+	*/
+	errno_t SetWeldType(int type);
+
+	/**
+	* @brief 设置焊机厂商
+	* @param [in] value 101-麦格米特；102-OTC；103-松下；104-米勒；1001-everlast激光焊
+	* @return 错误码
+	*/
+	errno_t SetWeldCompany(int value);
+
+	/**
+	* @brief 设置送丝速度
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [in] status 送丝速度值
+	* @return 错误码
+	*/
+	errno_t SetWeldWFS(int io_type, double status);
+
+	/**
+	* @brief 设置焊接弧长
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [in] status 弧长
+	* @return 错误码
+	*/
+	errno_t SetWeldArcLen(int io_type, int status);
+
+	/**
+	* @brief 设置电弧控制值
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [in] status 电弧控制值
+	* @return 错误码
+	*/
+	errno_t SetWeldArcCtrl(int io_type, int status);
+
+	/**
+	* @brief 设置程序槽号
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [in] status 程序槽号值
+	* @return 错误码
+	*/
+	errno_t SetWeldSlot(int io_type, int status);
+
+	/**
+	* @brief 设置"禁止焊接"DO
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [in] status 0-关闭"禁止焊接"；1-开启"禁止焊接"
+	* @return 错误码
+	*/
+	errno_t SetWeldDisable(int io_type, int status);
+
+	/**
+	* @brief 设置送丝速度UDP自定义控制字序号
+	* @param [in] udpNum UDP自定义控制字序号，默认44
+	* @return 错误码
+	*/
+	errno_t SetweldWFSUdpNum(int udpNum);
+
+	/**
+	* @brief 设置弧长UDP自定义控制字序号
+	* @param [in] udpNum UDP自定义控制字序号，默认45
+	* @return 错误码
+	*/
+	errno_t SetWeldArcLenUdpNum(int udpNum);
+
+	/**
+	* @brief 设置电弧控制UDP自定义控制字序号
+	* @param [in] udpNum UDP自定义控制字序号，默认46
+	* @return 错误码
+	*/
+	errno_t SetWeldArcCtrlUdpNum(int udpNum);
+
+	/**
+	* @brief 设置程序槽号UDP自定义控制字序号
+	* @param [in] udpNum UDP自定义控制字序号，默认47
+	* @return 错误码
+	*/
+	errno_t SetWeldSlotUdpNum(int udpNum);
+
+	/**
+	* @brief 设置"禁止焊接"UDP扩展DO序号
+	* @param [in] DONum UDP扩展DO序号，默认18
+	* @return 错误码
+	*/
+	errno_t SetWeldDisableExtDoNum(int DONum);
+
+	/**
+	* @brief 设置"协同状态"UDP扩展DI序号
+	* @param [in] DINum UDP扩展DI序号，默认-1不启用
+	* @return 错误码
+	*/
+	errno_t SetWeldSynStateExtDINum(int DINum);
+
+	/**
+	* @brief 获取"协同状态"
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [out] synState 0-非协同；1-协同
+	* @return 错误码
+	*/
+	errno_t GetWeldSynState(int io_type, int& synState);
+
+	/**
+	* @brief 设置"送丝速度"UDP自定义状态字序号
+	* @param [in] udpNum UDP自定义状态字序号，默认47
+	* @return 错误码
+	*/
+	errno_t SetWeldWfsFeedbackUdpNum(int udpNum);
+
+	/**
+	* @brief 获取"送丝速度"当前值
+	* @param [in] io_type 0-IO；1-UDP；2-modbusTCP
+	* @param [out] weldWfsFdbk 当前送丝速度
+	* @return 错误码
+	*/
+	errno_t GetWeldWfsFeedback(int io_type, double& weldWfsFdbk);
+
+	/**
+	* @brief 设置启用末端吸盘动作控制功能码
+	* @param [in] id 站号
+	* @param [in] func 功能码数组，长度16，下标0~15对应Bit0~Bit15：
+	* 0-吸盘初始化；1-设置通道一最大真空度；2-设置通道一最小真空度；
+	* 3-设置通道二最大真空度；4-设置通道二最小真空度；5-读通道一状态；6-读通道二状态；
+	* 7-读初始化状态；8-读故障码；9-读通道一实际真空度；10-读通道二实际真空度；
+	* 11-通道一控制使能；12-通道二控制使能；
+	* 每项 0-不启用；1-启用
+	* @return 错误码
+	*/
+	errno_t SetAxleSuckerFunc(int id, const std::vector<int>& func);
+
+	/**
+	* @brief 获取末端吸盘动作控制功能码
+	* @param [in] id 站号
+	* @param [out] func 功能码数组，长度16，下标0~15对应Bit0~Bit15，含义同 SetAxleSuckerFunc
+	* @return 错误码
+	*/
+	errno_t GetAxleSuckerFunc(int id, std::vector<int>& func);
+
+	/**
+	* @brief 设置末端吸盘控制参数
+	* @param [in] id 站号
+	* @param [in] channel 通道使能，长度4：channel[0]=1-使能，0-不使能（下标0-3对应通道1-通道4）
+	* @param [in] minPress 最小真空度，长度4
+	* @param [in] maxPress 最大真空度（吸盘错误码），长度4
+	* @param [in] time 超时时间(ms)
+	* @return 错误码
+	*/
+	errno_t SetAxleSuckerCtrl(int id, const std::vector<int>& channel, const std::vector<int>& minPress, const std::vector<int>& maxPress, int time);
+
+	/**
+	* @brief 激活/复位吸盘
+	* @param [in] id 站号
+	* @param [in] act 1-激活；0-复位
+	* @return 错误码
+	*/
+	errno_t SetAxleSuckerAct(int id, int act);
+
+	/**
+	* @brief 获取末端吸盘状态
+	* @param [in] channel 吸盘通道；0-3（对应通道1-通道4）
+	* @param [out] enable 激活状态
+	* @param [out] done 吸附完成状态
+	* @param [out] vacuumValue 真空度
+	* @param [out] error 吸盘错误码
+	* @return 错误码
+	*/
+	errno_t GetAxleSuckerState(int channel, int& enable, int& done, int& vacuumValue, int& error);
+
+	/**
+	* @brief 等待末端吸盘吸附完成信号
+	* @param [in] channel 吸盘通道；0-3（对应通道1-通道4）
+	* @param [in] timeout 超时时间(ms)，-1 表示永远等待
+	* @param [in] state 状态：0-未吸附物体；1-吸附物体；2-物体脱落
+	* @param [in] strategy 超时策略：0-报错停止；1-继续运行
+	* @return 错误码
+	*/
+	errno_t WaitAxleSuckerState(int channel, int timeout, int state, int strategy);
+
+	/**
+	* @brief 获取末端LUA末端设备启用类型（含末端吸盘）
+	* @param [out] forceSensorEnable 力传感器启用状态，0-不启用；1-启用
+	* @param [out] gripperEnable 夹爪启用状态，0-不启用；1-启用
+	* @param [out] IOEnable IO设备启用状态，0-不启用；1-启用
+	* @param [out] dexhandEnable 灵巧手设备启用状态，0-不启用；1-启用
+	* @param [out] suckerEnable 末端吸盘设备启用状态，0-不启用；1-启用
+	* @return 错误码
+	*/
+	errno_t GetAxleLuaEnableDeviceType(int& forceSensorEnable, int& gripperEnable, int& IOEnable, int& dexhandEnable, int& suckerEnable);
+
+	/**
+	* @brief 获取当前配置的末端设备（含末端吸盘）
+	* @param [out] forceSensorEnable 力传感器启用设备编号 0-未启用；1-启用
+	* @param [out] gripperEnable 夹爪启用设备编号，0-不启用；1-启用
+	* @param [out] IODeviceEnable IO设备启用设备编号，0-不启用；1-启用
+	* @param [out] decHandEnable 灵巧手启用设备编号，0-不启用；1-启用
+	* @param [out] suckerEnable 末端吸盘启用设备编号，0-不启用；1-启用（逗号串第40~47项）
+	* @return 错误码
+	*/
+	errno_t GetAxleLuaEnableDevice(std::vector<int>& forceSensorEnable, std::vector<int>& gripperEnable, std::vector<int>& IODeviceEnable, std::vector<int>& decHandEnable, std::vector<int>& suckerEnable);
 
 
 	/**
@@ -3739,7 +5769,6 @@ public:
 	~FRRobot();
 
 private:
-	void RobotStateRoutineThread();
 	void RobotInstCmdSendRoutineThread();
 	void RobotInstCmdRecvRoutineThread();
 	void RobotTaskRoutineThread();
@@ -3763,7 +5792,9 @@ private:
 	 * @param [in] upLoadFilePath 保存文件路径    “C：//test/”
 	 * @return 错误码
 	 */
-	errno_t FileUpLoad(int fileType, std::string filePath);
+	errno_t FileUpLoad(int fileType, std::string filePath, int reUp = 0);
+
+	errno_t GetFileUploadBreakState(int& breakFlag, std::string& md5, int& fileSize, int& curSentSize);
 
 	/**
 	 * @brief 上传文件
@@ -3786,7 +5817,6 @@ private:
 	int GetSafetyCode();
 
 private:
-	uint8_t robot_realstate_exit = 0;
 	uint8_t robot_instcmd_send_exit = 0;
 	uint8_t robot_instcmd_recv_exit = 0;
 	uint8_t robot_task_exit = 0;
@@ -3795,12 +5825,16 @@ private:
 	char g_recvbuf[1024 * 4] = { 0 };
 	int g_sock_com_err;
 	double fileUploadPercent;
+	int robotProgramErrLinNum = 0;
+	int robotProgramErrCode = 0;
+	uint8_t cmdFrameCnt = 0;
 
 	char robot_ip[64];
 	std::shared_ptr<ROBOT_STATE_PKG> robot_state_pkg;
-	std::shared_ptr <FRTcpClient> rtClient;
-	std::shared_ptr <FRTcpClient> cmdClient;
-
+	std::shared_ptr <FRCNDEClient> cndeClient;
+	std::shared_ptr<FRTCPClientBase> cmdClient;
+	std::shared_ptr<FRUDPClientBase> udpCmdClient;
+	bool TLSEnable = false;
 };
 
 #endif

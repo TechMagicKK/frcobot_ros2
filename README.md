@@ -54,8 +54,19 @@ Both parse every field strictly: an empty, partly numeric or non-finite field is
 stored. One exception: a single trailing comma is ignored, not read as an empty field, so
 `CARTPoint(1,10,20,30,0,0,0,)` is accepted as a 7-field point and stores (or overwrites) point 1.
 
-**Error codes from the kinematics pre-check** — when the forward or inverse kinematics pre-check of `MoveJ`/`MoveL`
-fails, the reply is the SDK error code (see `ErrorCode_lnstruction.pdf`), not a bare `-1`.
+**Error codes** — for a motion or setting command the reply (`cmd_res`) is the SDK's return code. When the
+forward or inverse kinematics pre-check of `MoveJ`/`MoveL` fails, the reply is that code too (for example `112`,
+target pose cannot be reached), not a bare `-1`. The driver itself replies `-1` to a command it does not know or
+cannot parse. Where to look a code up:
+
+- SDK return codes: the vendor's
+  [error code table for V4.0.2](https://fairino-doc-en.readthedocs.io/4.0.2/SDKManual/errcode.html).
+  `ErrorCode_lnstruction.pdf` in the repository root does not help here: it lists `-1001` to `-1103`, codes of an
+  earlier driver that this one never returns.
+- `185` ("Fault Signal Triggered, Motion Stopped") only says that the controller raised a fault. Which fault is in
+  `main_error_code` / `sub_error_code` on `nonrt_state_data`; the table is Appendix 1 of the
+  [V4.0.2 user manual](https://fairino-doc-en.readthedocs.io/4.0.2/CobotsManual/appendix.html).
+  `techmagic_fairino_commander` puts the controller's fault text into the result message of the failed goal.
 
 **Controller IP** — both `ros2_cmd_server` and the `ros2_control` hardware interface read the controller address
 from the `ROBOT_IP` environment variable, falling back to `192.168.57.2`
@@ -77,6 +88,12 @@ server node from the SDK's state package, as in the vendor's V4.0.2 driver, with
   the command service to get one.
 
 Every consumer of `fairino_msgs` must be rebuilt together with the driver: `RobotNonrtState` has new fields.
+
+**Gripper feedback** — `gripper_state_raw` (`fairino_msgs/msg/GripperState`) carries the gripper's position, speed
+and motor current in percent, its fault and activation words and the motion-done flag, as the controller reports
+them, with the time the driver sampled them. It is published at 10 Hz with sensor-data QoS on its own callback
+group, so it keeps coming while a blocking move runs. Nothing is converted: a consumer that needs the opening in
+metres applies its own calibration, as `techmagic_fairino_commander` does.
 
 **Log language** — driver log messages are English. Switch to Chinese by enabling `CHN_VERSION` instead of
 `ENG_VERSION` in [version_control.h](fairino_hardware/include/fairino_hardware/version_control.h) and rebuilding.
@@ -104,6 +121,33 @@ Measured on an FR5 (controller V3.8.4.6, before the move to V4.0.2):
 - With `block = 0` this driver waits for the gripper itself (see above), so the call blocks.
 
 `techmagic_fairino_commander`'s `move_tool_with_gripper` action uses this pattern.
+
+## Blended linear moves on controller V4.0.2
+
+In its default motion mode, controller V4.0.2 does not carry out a blended corner between two `MoveL` commands
+correctly. The arm leaves the blend zone with a pose error. A small error is carried to the end of the move; a
+larger one aborts the move one blend radius past the corner: the command returns `185` and the controller shows
+error 1/23 to 1/28, "axis N joint space command speed over limit". The same commands ran on V3.8.4. The driver is
+not the cause: two `MoveL` calls sent straight to the controller's XML-RPC port fail the same way.
+
+The controller's Acceleration Smooth Mode removes the fault. Turn it on through the command service, **without
+saving it**:
+
+```bash
+ros2 service call /fairino_remote_command_service fairino_msgs/srv/RemoteCmdInterface \
+  "cmd_str: AccSmoothStart(0)"                        # 0 = not saved, 1 = saved on the controller
+```
+
+- The unsaved mode is lost when the controller restarts, and a call made while a controller error is latched
+  returns `14` and changes nothing. So send it at every start and again after every error reset.
+  `techmagic_fairino_commander` does both when its `acceleration_smooth_mode` parameter is `true`.
+- Do not save the mode (`AccSmoothStart(1)`, or the WebApp switch under Initial Settings → Safety → Motion
+  Configuration). The saved form removes the fault as well, but the arm then accelerates 15 to 33 % less: about
+  1 s more per pick-and-place cycle on the FR5 it was measured on. `AccSmoothEnd(1)` clears a saved setting.
+- The mode does not remove every limit. At a corner that turns the path by 69°, blend radii of 10, 15 and 25 mm
+  pass and 30, 35 and 50 mm are still aborted, so keep the blend radius at such a corner at 25 mm or less.
+
+Measurements and open points are in [pull request #13](https://github.com/TechMagicKK/frcobot_ros2/pull/13).
 
 ## Installation
 

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include "fairino_hardware/version_control.h"
@@ -16,6 +17,33 @@ std::atomic<int> suberrcode;
 // Size of the buffers the SDK fills with a short text (SDK version, controller IP): 64 bytes, as the
 // SDK manual for V4.0.2 declares them in its GetSDKVersion / GetControllerIP example.
 static constexpr std::size_t SDK_TEXT_BUFFER_SIZE = 64;
+
+// Sizes of arrays the SDK declares with a fixed length (robot.h). The SDK is given no length for them: it
+// reads or writes this many elements whatever the request says, so the handlers always pass full-size
+// arrays. SetAxleLuaGripperFunc / GetAxleLuaGripperFunc: int func[32]. GetAxleGenComCycleData /
+// SndRcvAxleGenComCmdData: int data[130].
+static constexpr int AXLE_LUA_GRIPPER_FUNC_COUNT = 32;
+static constexpr int AXLE_GEN_COM_DATA_MAX = 130;
+
+// Removes and returns the next command argument. A request with too few arguments is refused, not read
+// past its end: the std::out_of_range makes the command service answer "-1".
+static std::string popArg(std::list<std::string> &list){
+    if(list.empty()){
+        throw std::out_of_range("command has too few arguments");
+    }
+    std::string arg = std::move(list.front());
+    list.pop_front();
+    return arg;
+}
+
+// Reads the next command argument as a count and refuses one outside [min, max] in the same way.
+static int popCount(std::list<std::string> &list, int min, int max){
+    const int count = std::stoi(popArg(list));
+    if(count < min || count > max){
+        throw std::out_of_range("command count argument is out of range");
+    }
+    return count;
+}
 
 // Copies one command argument into a fixed-size C string for the SDK, terminator included. An argument
 // that does not fit is refused, not cut short: the std::invalid_argument makes the command service
@@ -9360,13 +9388,16 @@ std::string robot_command_thread::SetAxleLuaGripperFunc(std::string para){
     std::list<std::string> list;
     _splitString2List(para,list);
 
-    int id = std::stoi(list.front());list.pop_front();
-    int len = list.size();
-    int func[len];
-    for(int i = 0; i < len;i++){
-        func[i] = std::stoi(list.front());list.pop_front();
+    int id = std::stoi(popArg(list));
+    // A request gives 1 to 32 values, from func[0] on. The SDK reads all 32: the ones not given are 0.
+    if(list.empty() || list.size() > static_cast<std::size_t>(AXLE_LUA_GRIPPER_FUNC_COUNT)){
+        throw std::out_of_range("SetAxleLuaGripperFunc takes 1 to 32 func values");
     }
-    
+    int func[AXLE_LUA_GRIPPER_FUNC_COUNT] = {0};
+    for(int i = 0; !list.empty(); i++){
+        func[i] = std::stoi(popArg(list));
+    }
+
     int res = _ptr_robot->SetAxleLuaGripperFunc(id,func);
     return std::string(std::to_string(res));
 }
@@ -9381,19 +9412,16 @@ std::string robot_command_thread::GetAxleLuaGripperFunc(std::string para){
     std::list<std::string> list;
     _splitString2List(para,list);
 
-    int id = std::stoi(list.front());list.pop_front();
-    int func[16];
-    
+    int id = std::stoi(popArg(list));
+    int func[AXLE_LUA_GRIPPER_FUNC_COUNT] = {0};
+
     int res = _ptr_robot->GetAxleLuaGripperFunc(id,func);
-    return std::string(std::to_string(res) + "," + std::to_string(func[0]) + "," + \
-            std::to_string(func[1]) + "," + std::to_string(func[2]) + "," + \
-            std::to_string(func[3]) + "," + std::to_string(func[4]) + "," + \
-            std::to_string(func[5]) + "," + std::to_string(func[6]) + "," + \
-            std::to_string(func[7]) + "," + std::to_string(func[8]) + "," + \
-            std::to_string(func[9]) + "," + std::to_string(func[10]) + "," + \
-            std::to_string(func[11]) + "," + std::to_string(func[12]) + "," + \
-            std::to_string(func[13]) + "," + std::to_string(func[14]) + "," + \
-            std::to_string(func[15]));
+    // Reply: the error code, then func[0] to func[31] (all 0 when the call failed).
+    std::string reply = std::to_string(res);
+    for(int value : func){
+        reply += "," + std::to_string(value);
+    }
+    return reply;
 }
 
 /**
@@ -11906,15 +11934,17 @@ std::string robot_command_thread::GetAxleGenComCycleData(std::string para){
     std::list<std::string> list;
     _splitString2List(para,list);
 
-    uint8_t len = std::stoi(list.front());list.pop_front();
+    // The only argument is the number of values wanted; cycleData is the SDK's output.
+    const int len = popCount(list,1,AXLE_GEN_COM_DATA_MAX);
+    int cycleData[AXLE_GEN_COM_DATA_MAX] = {0};
 
-    int cycleData[len];
-    for(int i = 0;i < len;i++){
-        cycleData[i] = std::stoi(list.front());list.pop_front();
-    }
-    
     int res = _ptr_robot->GetAxleGenComCycleData(len,cycleData);
-    return std::string(std::to_string(res));
+    // Reply: the error code, then the len values (all 0 when the call failed).
+    std::string reply = std::to_string(res);
+    for(int i = 0;i < len;i++){
+        reply += "," + std::to_string(cycleData[i]);
+    }
+    return reply;
 }
 
 /**
@@ -11929,25 +11959,24 @@ std::string robot_command_thread::SndRcvAxleGenComCmdData(std::string para){
     std::list<std::string> list;
     _splitString2List(para,list);
 
-    uint8_t lenSnd = std::stoi(list.front());list.pop_front();
-
-    int sndBuff[lenSnd];
+    // Arguments: lenSnd, then lenSnd values to send, then lenRcv.
+    const int lenSnd = popCount(list,0,AXLE_GEN_COM_DATA_MAX);
+    int sndBuff[AXLE_GEN_COM_DATA_MAX] = {0};
     for(int i = 0;i < lenSnd;i++){
-        sndBuff[i] = std::stoi(list.front());list.pop_front();
+        sndBuff[i] = std::stoi(popArg(list));
     }
-    
-    uint8_t lenRcv = std::stoi(list.front());list.pop_front();
 
-    int rcvData[lenRcv];
+    const int lenRcv = popCount(list,0,AXLE_GEN_COM_DATA_MAX);
+    int rcvData[AXLE_GEN_COM_DATA_MAX] = {0};
 
     int res = _ptr_robot->SndRcvAxleGenComCmdData(lenSnd,sndBuff,lenRcv,rcvData);
 
-    std::string tmp;
-    tmp = std::string(std::to_string(res) + "," + std::to_string(rcvData[0]));
-    for(int i = 1;i < lenRcv;i++){
-        tmp = std::string(tmp + "," + std::to_string(rcvData[i]));
+    // Reply: the error code, then the lenRcv values received (all 0 when the call failed).
+    std::string reply = std::to_string(res);
+    for(int i = 0;i < lenRcv;i++){
+        reply += "," + std::to_string(rcvData[i]);
     }
-    return std::string(tmp);
+    return reply;
 }
 
 /**

@@ -5948,14 +5948,13 @@ std::string robot_command_thread::ProgramLoad(std::string para){
  * @retval 0-成功，其他-错误码 
  */
 std::string robot_command_thread::GetLoadedProgram(std::string para){
-    std::list<std::string> list;
-    _splitString2List(para,list);
+    // The command takes no argument: program_name is the SDK's output (char[64] in robot.h).
+    char program_name[64] = {0};
 
-    char program_name[64];
-    copyArgToBuffer(list.front(),program_name);list.pop_front();
-    
     int res = _ptr_robot->GetLoadedProgram(program_name);
-    return std::string(std::to_string(res));
+    program_name[sizeof(program_name) - 1] = '\0';
+    // Reply: the error code, then the program name (empty when the call failed).
+    return std::string(std::to_string(res) + "," + std::string(program_name));
 }
 
 /**
@@ -12023,12 +12022,9 @@ std::string robot_command_thread::GetRobotStopOnComDisc(std::string para){
  * @return 错误码
  */
 std::string robot_command_thread::SendUDPFrame(std::string para){
-    std::list<std::string> list;
-    _splitString2List(para,list);
-
-    std::string frame = list.front();list.pop_front();
-
-    int res = _ptr_robot->SendUDPFrame(frame);
+    // The whole argument is the frame. It is not split at commas: a frame carries a command with its own
+    // comma-separated arguments, and its terminator comes after them.
+    int res = _ptr_robot->SendUDPFrame(para);
     return std::string(std::to_string(res));            
 }
 
@@ -12835,12 +12831,8 @@ std::string robot_command_thread::MtlsLink(std::string para){
  * @retval 0-成功，其他-错误码
  */
 std::string robot_command_thread::SendTCPFrame(std::string para){
-    std::list<std::string> list;
-    _splitString2List(para,list);
-
-    std::string frame = list.front();list.pop_front();
-
-    int res = _ptr_robot->SendTCPFrame(frame);
+    // The whole argument is the frame, not split at commas (see SendUDPFrame).
+    int res = _ptr_robot->SendTCPFrame(para);
     return std::string(std::to_string(res));
 }
 

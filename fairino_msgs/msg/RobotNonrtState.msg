@@ -1,4 +1,4 @@
-#V3.0.4
+#V3.0.5
 float64 j1_cur_pos
 float64 j2_cur_pos
 float64 j3_cur_pos
@@ -105,3 +105,27 @@ uint16 ctrlboxerror
 uint8 safety_data_state
 uint8 forcesensorerrstate
 uint8[4] ctrlopenluaerrcode
+uint8 auxservoservoid
+int32 auxservoerrcode
+int32 auxservostate
+float64 auxservoactualpos
+float64 auxservoctualspeed
+float64 auxservoactualtorque
+uint16[8] extpioinput
+uint16[8] extpiooutput
+uint16[4] extadcinput
+uint16[4] extadcoutput
+uint8 reconnect_flag
+uint8 exaxiscoordid
+float64 slave_status_1
+float64 slave_status_2
+int32 slave_domain_id
+uint8 program_run_state
+float64 speed_scale_manual
+float64 speed_scale_auto
+uint8 slave1_reconnect_flag
+uint8 slave2_reconnect_flag
+int32 slave1_exaxistatus_errorcode
+int32 slave2_exaxistatus_errorcode
+int32 errlinnum
+int32 luaerrcode

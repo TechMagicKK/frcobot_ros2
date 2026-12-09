@@ -2,7 +2,9 @@
 
 This is the ROS 2 API project for the Fairino robot. It provides a series of functions based on the Fair SDK API that have been simplified, allowing users to call them through service messages.
 
-This fork is built against robot controller software V3.8.4 (`fairino_hardware` V3.0.0, bundled SDK `libfairino` 2.2.4).
+This fork is built against robot controller software V4.0.2 (`fairino_hardware` V3.0.0, bundled SDK `libfairino` 2.4.2).
+It has not been tried with a V3.8.x controller. The earlier V3.8.4 driver does not work with a V4.0.2 controller:
+`SetLoadCoord` fails with `-4` and `/nonrt_state_data` carries garbage.
 
 ## Why this fork
 
@@ -52,13 +54,50 @@ Both parse every field strictly: an empty, partly numeric or non-finite field is
 stored. One exception: a single trailing comma is ignored, not read as an empty field, so
 `CARTPoint(1,10,20,30,0,0,0,)` is accepted as a 7-field point and stores (or overwrites) point 1.
 
-**Error codes from the kinematics pre-check** — when the forward or inverse kinematics pre-check of `MoveJ`/`MoveL`
-fails, the reply is the SDK error code (see `ErrorCode_lnstruction.pdf`), not a bare `-1`.
+**Error codes** — for a motion or setting command the reply (`cmd_res`) is the SDK's return code. When the
+forward or inverse kinematics pre-check of `MoveJ`/`MoveL` fails, the reply is that code too (for example `112`,
+target pose cannot be reached), not a bare `-1`. The driver itself replies `-1` to a command it does not know or
+cannot parse. Where to look a code up:
+
+- SDK return codes: the vendor's
+  [error code table for V4.0.2](https://fairino-doc-en.readthedocs.io/4.0.2/SDKManual/errcode.html).
+  `ErrorCode_lnstruction.pdf` in the repository root does not help here: it lists `-1001` to `-1103`, codes of an
+  earlier driver that this one never returns.
+- `185` ("Fault Signal Triggered, Motion Stopped") only says that the controller raised a fault. Which fault is in
+  `main_error_code` / `sub_error_code` on `nonrt_state_data`; the table is Appendix 1 of the
+  [V4.0.2 user manual](https://fairino-doc-en.readthedocs.io/4.0.2/CobotsManual/appendix.html).
+  `techmagic_fairino_commander` puts the controller's fault text into the result message of the failed goal.
 
 **Controller IP** — both `ros2_cmd_server` and the `ros2_control` hardware interface read the controller address
 from the `ROBOT_IP` environment variable, falling back to `192.168.57.2`
 ([controller_ip.h](fairino_hardware/include/fairino_hardware/controller_ip.h)). The hardware interface prefers its
 `controller_ip` hardware parameter when the URDF sets one.
+
+**Robot state feedback** — `nonrt_state_data` (`fairino_msgs/msg/RobotNonrtState`) is published by the command
+server node from the SDK's state package, as in the vendor's V4.0.2 driver, with these differences:
+
+- It has its own callback group, so it keeps publishing while the command service is inside a blocking
+  `MoveJ`/`MoveL`. In the vendor's driver it shares the command service's group and stops for that time.
+- It is published at 10 Hz, the rate of the V3.8.4 driver, not 100 Hz.
+- Nothing is published while the SDK has no connection or the state cannot be read; the driver logs a warning
+  every 5 s. The vendor's driver publishes a message of zeros with `reconnect_flag = 1`.
+- The vendor's 10 Hz `ping` of a hard-coded `192.168.58.2` is removed.
+- The vendor's `CNDE_recv_thread` node is not started. It only fills shared memory for the vendor's
+  `srv_test_client` example, which therefore does not work with this fork.
+- No SDK log file is opened at start (the vendor's path is `/home/fairino/...`). Send `LoggerInit(...)` through
+  the command service to get one.
+
+Every consumer of `fairino_msgs` must be rebuilt together with the driver: `RobotNonrtState` has new fields.
+
+**Gripper feedback** — `gripper_state_raw` (`fairino_msgs/msg/GripperState`) carries the gripper's position, speed
+and motor current in percent, its fault and activation words and the motion-done flag, as the controller reports
+them, with the time the driver sampled them. It is published at 10 Hz with sensor-data QoS on its own callback
+group, so it keeps coming while a blocking move runs. Nothing is converted: a consumer that needs the opening in
+metres applies its own calibration, as `techmagic_fairino_commander` does.
+
+**Tool-end Lua script for the gripper** — the script we run on the tool-end board for the Robotiq gripper, in
+place of the controller's built-in Robotiq driver, is kept in [end_tool_lua/](end_tool_lua/README.md) together
+with the steps to put it on a robot. The driver's gripper commands and feedback are the same with either.
 
 **Log language** — driver log messages are English. Switch to Chinese by enabling `CHN_VERSION` instead of
 `ENG_VERSION` in [version_control.h](fairino_hardware/include/fairino_hardware/version_control.h) and rebuilding.
@@ -77,7 +116,7 @@ ros2 service call /fairino_remote_command_service fairino_msgs/srv/RemoteCmdInte
   "cmd_str: MoveL(CART1,30,1,1,-1)"                   # same target, blocking: returns when arm AND gripper are done
 ```
 
-Measured on an FR5 (controller V3.8.4.6):
+Measured on an FR5 (controller V3.8.4.6, before the move to V4.0.2):
 
 - The gripper runs in parallel only with the segment it is sent right after. A motion queued **after**
   `MoveGripper` waits until the gripper has finished, with `block` 0 or 1.
@@ -86,6 +125,33 @@ Measured on an FR5 (controller V3.8.4.6):
 - With `block = 0` this driver waits for the gripper itself (see above), so the call blocks.
 
 `techmagic_fairino_commander`'s `move_tool_with_gripper` action uses this pattern.
+
+## Blended linear moves on controller V4.0.2
+
+In its default motion mode, controller V4.0.2 does not carry out a blended corner between two `MoveL` commands
+correctly. The arm leaves the blend zone with a pose error. A small error is carried to the end of the move; a
+larger one aborts the move one blend radius past the corner: the command returns `185` and the controller shows
+error 1/23 to 1/28, "axis N joint space command speed over limit". The same commands ran on V3.8.4. The driver is
+not the cause: two `MoveL` calls sent straight to the controller's XML-RPC port fail the same way.
+
+The controller's Acceleration Smooth Mode removes the fault. Turn it on through the command service, **without
+saving it**:
+
+```bash
+ros2 service call /fairino_remote_command_service fairino_msgs/srv/RemoteCmdInterface \
+  "cmd_str: AccSmoothStart(0)"                        # 0 = not saved, 1 = saved on the controller
+```
+
+- The unsaved mode is lost when the controller restarts, and a call made while a controller error is latched
+  returns `14` and changes nothing. So send it at every start and again after every error reset.
+  `techmagic_fairino_commander` does both when its `acceleration_smooth_mode` parameter is `true`.
+- Do not save the mode (`AccSmoothStart(1)`, or the WebApp switch under Initial Settings → Safety → Motion
+  Configuration). The saved form removes the fault as well, but the arm then accelerates 15 to 33 % less: about
+  1 s more per pick-and-place cycle on the FR5 it was measured on. `AccSmoothEnd(1)` clears a saved setting.
+- The mode does not remove every limit. At a corner that turns the path by 69°, blend radii of 10, 15 and 25 mm
+  pass and 30, 35 and 50 mm are still aborted, so keep the blend radius at such a corner at 25 mm or less.
+
+Measurements and open points are in [pull request #13](https://github.com/TechMagicKK/frcobot_ros2/pull/13).
 
 ## Installation
 
@@ -104,12 +170,14 @@ source install/setup.bash
 ROBOT_IP=192.168.57.2 ros2 run fairino_hardware ros2_cmd_server
 ```
 
-`main` is derived from the `tags/V3.0.0_RobotV3.8.4` tag of the [FAIR-INNOVATION repository](https://github.com/FAIR-INNOVATION/frcobot_ros2.git) as shown below:
+`main` started from the `tags/V3.0.0_RobotV3.8.4` tag of the [FAIR-INNOVATION repository](https://github.com/FAIR-INNOVATION/frcobot_ros2.git).
+`fairino_hardware` now holds the vendor's `fairino_hardware_v4_0_2` directory from the tag below, under the
+package name `fairino_hardware`, with this fork's changes on top:
 
 ```bash
 git clone https://github.com/FAIR-INNOVATION/frcobot_ros2.git
 cd frcobot_ros2
-git checkout tags/V3.0.0_RobotV3.8.4
+git checkout tags/V3.0.0_RobotV4.0.2_ubuntu24.04
 ```
 
 > **Note:** You do not need to clone `FAIR-INNOVATION/frcobot_ros2.git` — this is shown here for reference only.

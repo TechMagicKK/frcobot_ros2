@@ -3,6 +3,9 @@
 #include "sys/mman.h"
 #include "semaphore.h"
 #include "fcntl.h"
+#include <unistd.h>
+#include <cstring>
+#include "fairino_hardware/data_type_def.h"
 
 srv_test_node::srv_test_node(const std::string node_name):Node(node_name){
     using namespace std::chrono_literals;
@@ -47,17 +50,21 @@ srv_test_node::srv_test_node(const std::string node_name):Node(node_name){
         std::cout << "shared memory create failed" << std::endl;
         exit(0);//丢出错误并返回
     }
-    uint8_t* shm_state_data = (uint8_t*)mmap(NULL,10000,PROT_READ|PROT_WRITE,MAP_SHARED,shm_fd,0);
+    // The block holds one ShmData (timestamp first, then the joints), written by CNDE_recv_thread.
+    void* shm_base = mmap(NULL,SHM_SHARED_DATA_SIZE,PROT_READ,MAP_SHARED,shm_fd,0);
+    if(shm_base == MAP_FAILED){
+        std::cout << "shared memory map failed" << std::endl;
+        close(shm_fd);
+        exit(0);
+    }
+    ShmData state;
     sem_wait(sem);
-    std::cout << "j1:" << *(double*)shm_state_data << std::endl;shm_state_data+=8;
-    // std::cout << "j2:" << *(double*)shm_state_data << std::endl;shm_state_data+=8;
-    // std::cout << "j3:" << *(double*)shm_state_data << std::endl;shm_state_data+=8;
-    // std::cout << "j4:" << *(double*)shm_state_data << std::endl;shm_state_data+=8;
-    // std::cout << "j5:" << *(double*)shm_state_data << std::endl;shm_state_data+=8;
-    // std::cout << "j6:" << *(double*)shm_state_data << std::endl;
+    memcpy(&state,shm_base,sizeof(state));
     sem_post(sem);
-    munmap(shm_state_data,20000);
+    std::cout << "j1:" << state.jnt_cur_pos[0] << std::endl;
+    munmap(shm_base,SHM_SHARED_DATA_SIZE);
     close(shm_fd);
+    sem_close(sem);
 }
 
 srv_test_node::~srv_test_node(){   

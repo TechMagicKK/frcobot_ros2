@@ -1,5 +1,7 @@
 #include "fairino_hardware/command_server.hpp"
 #include <cmath>
+#include <cstring>
+#include <stdexcept>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include "fairino_hardware/version_control.h"
@@ -10,6 +12,22 @@ std::atomic<int> mainerrcode;
 std::atomic<int> suberrcode;
 
 #define LOGGER_NAME "fairino_ros2_command_server"
+
+// Size of the buffers the SDK fills with a short text (SDK version, controller IP): 64 bytes, as the
+// SDK manual for V4.0.2 declares them in its GetSDKVersion / GetControllerIP example.
+static constexpr std::size_t SDK_TEXT_BUFFER_SIZE = 64;
+
+// Copies one command argument into a fixed-size C string for the SDK, terminator included. An argument
+// that does not fit is refused, not cut short: the std::invalid_argument makes the command service
+// answer "-1". (std::string::copy alone writes no terminator and does not check the size.)
+template <std::size_t N>
+static void copyArgToBuffer(const std::string &arg, char (&buffer)[N]){
+    if(arg.size() >= N){
+        throw std::invalid_argument("command argument is longer than the SDK buffer");
+    }
+    std::memcpy(buffer,arg.data(),arg.size());
+    buffer[arg.size()] = '\0';
+}
 
 // MoveGripper with block==0 (see robot_command_thread::MoveGripper): after the command is sent,
 // GetGripperMotionDone keeps reporting the previous motion as done until the controller has seen
@@ -2618,10 +2636,7 @@ std::string robot_command_thread::AuxServoSetStatusID(std::string para){
 std::string robot_command_thread::ScriptLoad(std::string para){
     //program_name[64]
     char name[64];
-    if(para.length() < 64){
-        para.copy(name,para.length());
-        name[para.length()] = '\0';
-    }
+    copyArgToBuffer(para,name);
     return std::to_string(_ptr_robot->ProgramLoad(name));
 }
 
@@ -2992,7 +3007,7 @@ std::string robot_command_thread::LoadTrajectoryJ(std::string para){
     std::list<std::string> list;
     _splitString2List(para,list);
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     float ovl = std::stof(list.front());
     return std::to_string(_ptr_robot->LoadTrajectoryJ(name,ovl,1));
 }
@@ -3016,10 +3031,7 @@ std::string robot_command_thread::MoveTrajectoryJ(std::string para){
 std::string robot_command_thread::GetTrajectoryStartPose(std::string para){
     //char name[30]
     char name[30];
-    if(para.length() <= 29){
-        para.copy(name,para.length());
-        name[para.length()] = '\0';
-    }
+    copyArgToBuffer(para,name);
     DescPose pos;
     if(_ptr_robot->GetTrajectoryStartPose(name,&pos) == 0){
         return std::to_string(pos.tran.x) + "," +\
@@ -4514,9 +4526,10 @@ std::string robot_command_thread::AllOpenLuaDelete(std::string para){
  * @retval 0-成功，其他-错误码 
  */
 std::string robot_command_thread::GetSDKVersion(std::string para){
-    char version;
-    int res = _ptr_robot->GetSDKVersion(&version);
-    return std::string(std::to_string(res) + ",SDKVersion:" + std::to_string(version));
+    char version[SDK_TEXT_BUFFER_SIZE] = {0};
+    int res = _ptr_robot->GetSDKVersion(version);
+    version[SDK_TEXT_BUFFER_SIZE - 1] = '\0';
+    return std::string(std::to_string(res) + ",SDKVersion:" + std::string(version));
 }
 
 /**
@@ -4525,9 +4538,10 @@ std::string robot_command_thread::GetSDKVersion(std::string para){
  * @retval 0-成功，其他-错误码 
  */
 std::string robot_command_thread::GetControllerIP(std::string para){
-    char ip;
-    int res = _ptr_robot->GetControllerIP(&ip);
-    return std::string(std::to_string(res) + ",ControllerIP:" + std::to_string(ip));
+    char ip[SDK_TEXT_BUFFER_SIZE] = {0};
+    int res = _ptr_robot->GetControllerIP(ip);
+    ip[SDK_TEXT_BUFFER_SIZE - 1] = '\0';
+    return std::string(std::to_string(res) + ",ControllerIP:" + std::string(ip));
 }
 
 /**
@@ -4719,7 +4733,7 @@ std::string robot_command_thread::NewSpiral(std::string para){
     offsetpos.tran.z = std::stof(list.front());list.pop_front();
     offsetpos.rpy.rx = std::stof(list.front());list.pop_front();
     offsetpos.rpy.ry = std::stof(list.front());list.pop_front();
-    offsetpos.rpy.rz = std::stof(list.front());
+    offsetpos.rpy.rz = std::stof(list.front());list.pop_front();
     SpiralParam spiral_param;
     spiral_param.circle_num = std::stoi(list.front().c_str());list.pop_front();
 	spiral_param.circle_angle = std::stod(list.front().c_str());list.pop_front();
@@ -5603,7 +5617,7 @@ std::string robot_command_thread::GetRobotTeachingPoint(std::string para){
     _splitString2List(para,list);
 
     char name[64];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
 
     float data[20];
     int res = _ptr_robot->GetRobotTeachingPoint(name,data);
@@ -5646,7 +5660,7 @@ std::string robot_command_thread::SetTPDParam(std::string para){
 
     int type = std::stoi(list.front());list.pop_front();
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     int period_ms = std::stoi(list.front());list.pop_front();
     uint16_t di_choose = std::stoi(list.front());list.pop_front();
     uint16_t do_choose = std::stoi(list.front());list.pop_front();
@@ -5671,7 +5685,7 @@ std::string robot_command_thread::SetTPDStart(std::string para){
 
     int type = std::stoi(list.front());list.pop_front();
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     int period_ms = std::stoi(list.front());list.pop_front();
     uint16_t di_choose = std::stoi(list.front());list.pop_front();
     uint16_t do_choose = std::stoi(list.front());list.pop_front();
@@ -5700,7 +5714,7 @@ std::string robot_command_thread::SetTPDDelete(std::string para){
     _splitString2List(para,list);
     
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
 
     int res = _ptr_robot->SetTPDDelete(name);
     return std::string(std::to_string(res));
@@ -5716,7 +5730,7 @@ std::string robot_command_thread::LoadTPD(std::string para){
     _splitString2List(para,list);
 
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     
     int res = _ptr_robot->LoadTPD(name);
     return std::string(std::to_string(res));
@@ -5732,7 +5746,7 @@ std::string robot_command_thread::GetTPDStartPose(std::string para){
     _splitString2List(para,list);
 
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     
     DescPose desc_pose;
     int res = _ptr_robot->GetTPDStartPose(name,&desc_pose);
@@ -5754,7 +5768,7 @@ std::string robot_command_thread::MoveTPD(std::string para){
     _splitString2List(para,list);
 
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     uint8_t blend = std::stoi(list.front());list.pop_front();
     float ovl = std::stod(list.front());list.pop_front();
     
@@ -5878,7 +5892,7 @@ std::string robot_command_thread::LoadDefaultProgConfig(std::string para){
 
     uint8_t flag = std::stoi(list.front());list.pop_front();
     char program_name[64];
-    list.front().copy(program_name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),program_name);list.pop_front();
     
     int res = _ptr_robot->LoadDefaultProgConfig(flag,program_name);
     return std::string(std::to_string(res));
@@ -5894,7 +5908,7 @@ std::string robot_command_thread::ProgramLoad(std::string para){
     _splitString2List(para,list);
 
     char program_name[64];
-    list.front().copy(program_name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),program_name);list.pop_front();
     
     int res = _ptr_robot->ProgramLoad(program_name);
     return std::string(std::to_string(res));
@@ -5910,7 +5924,7 @@ std::string robot_command_thread::GetLoadedProgram(std::string para){
     _splitString2List(para,list);
 
     char program_name[64];
-    list.front().copy(program_name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),program_name);list.pop_front();
     
     int res = _ptr_robot->GetLoadedProgram(program_name);
     return std::string(std::to_string(res));
@@ -7000,7 +7014,7 @@ std::string robot_command_thread::TrackMoveL(std::string para){
     _splitString2List(para,list);
 
     char name[32];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     int tool = std::stoi(list.front());list.pop_front();
     int wobj = std::stoi(list.front());list.pop_front();
     float vel = std::stod(list.front());list.pop_front();
@@ -7040,13 +7054,13 @@ std::string robot_command_thread::SetSSHScpCmd(std::string para){
 
     int mode = std::stoi(list.front());list.pop_front();
     char sshname[32];
-    list.front().copy(sshname,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),sshname);list.pop_front();
     char sship[32];
-    list.front().copy(sship,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),sship);list.pop_front();
     char usr_file_url[128];
-    list.front().copy(usr_file_url,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),usr_file_url);list.pop_front();
     char robot_file_url[128];
-    list.front().copy(robot_file_url,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),robot_file_url);list.pop_front();
 
     int res = _ptr_robot->SetSSHScpCmd(mode,sshname,sship,usr_file_url,robot_file_url);
     return std::string(std::to_string(res));
@@ -7063,7 +7077,7 @@ std::string robot_command_thread::ComputeFileMD5(std::string para){
     _splitString2List(para,list);
 
     char file_path[256];
-    list.front().copy(file_path,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),file_path);list.pop_front();
 
     char md5[256];
 
@@ -10024,7 +10038,7 @@ std::string robot_command_thread::LoadTrajectoryLA(std::string para){
     _splitString2List(para,list);
 
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     int mode = std::stoi(list.front());list.pop_front();
     double errorLim = std::stod(list.front());list.pop_front();
     int type = std::stoi(list.front());list.pop_front();
@@ -12083,7 +12097,7 @@ std::string robot_command_thread::MoveToTPDStart(std::string para){
     _splitString2List(para,list);
 
     char name[30];
-    list.front().copy(name,list.front().size());list.pop_front();
+    copyArgToBuffer(list.front(),name);list.pop_front();
     uint8_t moveType = std::stoi(list.front());list.pop_front();
     float ovl = std::stod(list.front());list.pop_front();
     

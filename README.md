@@ -95,6 +95,10 @@ them, with the time the driver sampled them. It is published at 10 Hz with senso
 group, so it keeps coming while a blocking move runs. Nothing is converted: a consumer that needs the opening in
 metres applies its own calibration, as `techmagic_fairino_commander` does.
 
+**Tool-end Lua script for the gripper** — the script we run on the tool-end board for the Robotiq gripper, in
+place of the controller's built-in Robotiq driver, is kept in [end_tool_lua/](end_tool_lua/README.md) together
+with the steps to put it on a robot. The driver's gripper commands and feedback are the same with either.
+
 **Log language** — driver log messages are English. Switch to Chinese by enabling `CHN_VERSION` instead of
 `ENG_VERSION` in [version_control.h](fairino_hardware/include/fairino_hardware/version_control.h) and rebuilding.
 
